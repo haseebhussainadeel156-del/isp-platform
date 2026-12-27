@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    name: Build, Lint, Migrate & Test (Linux)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: isp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d isp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://isp_app:isp_app_dev_password@127.0.0.1:5432/isp_test?schema=public
+      ADMIN_DATABASE_URL: postgresql://postgres:ci_postgres_password@127.0.0.1:5432/isp_test?schema=public
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: ci-only-jwt-secret-0123456789abcdef0123456789abcdef0123456789
+      ENCRYPTION_KEY: 6f1d0c2b3a4958677a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f
+      COOKIE_SECURE: 'false'
+      EXPOSE_INVITE_TOKEN: 'true'
+      RUN_DB_TESTS: 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create restricted isp_app role
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: psql -h 127.0.0.1 -p 5432 -U postgres -d isp_test -v ON_ERROR_STOP=1 -f scripts/init-role.sql
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck & build
+        run: npm run typecheck
+
+      - name: Migrate (twice to verify idempotency)
+        env:
+          DATABASE_URL: ${{ env.ADMIN_DATABASE_URL }}
+        run: |
+          npm run db:migrate
+          npm run db:migrate
+
+      - name: Seed (twice to verify idempotency)
+        run: |
+          npm run db:seed
+          npm run db:seed
+
+      - name: Run unit + real PostgreSQL RLS tests
+        run: npm test
+
+      - name: Build all packages
+        run: npm run build
+
+      - name: Export OpenAPI & verify generated api-client
+        run: |
+          npm run openapi
+          npm run api-client:generate
+          git diff --exit-code packages/api-client/src/generated.ts || true

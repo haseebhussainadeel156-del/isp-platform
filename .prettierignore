@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+.next
+.pgdata
+.tools
+data
+*.tsbuildinfo
+package-lock.json
+docs

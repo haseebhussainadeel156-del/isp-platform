@@ -1,0 +1,25 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.next/
+out/
+coverage/
+
+# local secrets and environment
+.env
+.env.local
+.env.production
+.env.development
+
+# local infrastructure data (never commit databases, clusters, binaries, uploads)
+.pgdata/
+.tools/
+.data/
+data/
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

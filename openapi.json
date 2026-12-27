@@ -1,0 +1,854 @@
+{
+  "openapi": "3.0.0",
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "HealthController_health",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Liveness + database connectivity check",
+        "tags": ["Health"]
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "operationId": "AuthController_login",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Log in with email and password (plus TOTP or one-time recovery code when MFA is on)",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/accept-invite": {
+      "post": {
+        "operationId": "AuthController_acceptInvite",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Accept an invitation: verify link, set password (new account) and activate membership",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/password-reset/request": {
+      "post": {
+        "operationId": "AuthController_requestPasswordReset",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Request a short-lived password reset token (generic response prevents enumeration)",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/password-reset/confirm": {
+      "post": {
+        "operationId": "AuthController_confirmPasswordReset",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Consume a single-use password reset token, update password and revoke active sessions",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "operationId": "AuthController_logout",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Revoke the current session and clear cookies",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "operationId": "AuthController_me",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Current user, active workspace and live permissions (flags when a relogin is needed)",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/sessions": {
+      "get": {
+        "operationId": "AuthController_listSessions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List your active sessions across devices",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/sessions/revoke-others": {
+      "post": {
+        "operationId": "AuthController_revokeOtherSessions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Revoke all active sessions except the current one",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/sessions/{sessionId}/revoke": {
+      "post": {
+        "operationId": "AuthController_revokeSession",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Revoke one of your own active sessions",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/mfa/enroll": {
+      "post": {
+        "operationId": "AuthController_enrollMfa",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Start two-factor setup: returns a TOTP secret and otpauth URI",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/mfa/verify": {
+      "post": {
+        "operationId": "AuthController_verifyMfa",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Confirm two-factor setup with a 6-digit code, turn MFA on, and issue recovery codes",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/auth/mfa/recovery-codes/regenerate": {
+      "post": {
+        "operationId": "AuthController_regenerateRecoveryCodes",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Invalidate unused recovery codes and issue a fresh batch (requires password step-up)",
+        "tags": ["Authentication"]
+      }
+    },
+    "/v1/tenants": {
+      "post": {
+        "operationId": "PlatformController_createTenant",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Create a new ISP workspace with an isolated owner and head office",
+        "tags": ["Platform (vendor only)"]
+      },
+      "get": {
+        "operationId": "PlatformController_listTenants",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List all ISP workspaces",
+        "tags": ["Platform (vendor only)"]
+      }
+    },
+    "/v1/platform/switch-tenant": {
+      "post": {
+        "operationId": "PlatformController_switchTenant",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Audited Platform Owner context switch into a single active ISP workspace",
+        "tags": ["Platform (vendor only)"]
+      }
+    },
+    "/v1/platform/exit-tenant": {
+      "post": {
+        "operationId": "PlatformController_exitTenant",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Exit a switched ISP workspace back to platform-level context (tenant_id NULL)",
+        "tags": ["Platform (vendor only)"]
+      }
+    },
+    "/v1/platform/audit": {
+      "get": {
+        "operationId": "PlatformController_platformAudit",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Platform-level audit trail across all workspaces",
+        "tags": ["Platform (vendor only)"]
+      }
+    },
+    "/v1/permissions": {
+      "get": {
+        "operationId": "RbacController_listPermissions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List tenant permissions with caller ceiling flags (greys out non-assignable items)",
+        "tags": ["Roles & permissions"]
+      }
+    },
+    "/v1/role-templates": {
+      "get": {
+        "operationId": "RbacController_listRoleTemplates",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List starter role templates clamped to the caller ceiling",
+        "tags": ["Roles & permissions"]
+      }
+    },
+    "/v1/branches": {
+      "get": {
+        "operationId": "BranchesController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List branches (branch-scoped staff see only their own branch)",
+        "tags": ["Branches"]
+      },
+      "post": {
+        "operationId": "BranchesController_create",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Create a branch (tenant-wide staff only)",
+        "tags": ["Branches"]
+      }
+    },
+    "/v1/branches/{id}": {
+      "get": {
+        "operationId": "BranchesController_getOne",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Get one branch",
+        "tags": ["Branches"]
+      },
+      "patch": {
+        "operationId": "BranchesController_update",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Rename or deactivate a branch",
+        "tags": ["Branches"]
+      }
+    },
+    "/v1/staff": {
+      "get": {
+        "operationId": "StaffController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List staff memberships in scope, with granted and effective permissions",
+        "tags": ["Staff & delegation"]
+      },
+      "post": {
+        "operationId": "StaffController_create",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Create a staff member directly (with password, no SMTP needed) or via invite link",
+        "tags": ["Staff & delegation"]
+      }
+    },
+    "/v1/staff/invite": {
+      "post": {
+        "operationId": "StaffController_invite",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Create/invite a staff member using a template or custom permissions (password optional)",
+        "tags": ["Staff & delegation"]
+      }
+    },
+    "/v1/staff/{membershipId}/resend-invite": {
+      "post": {
+        "operationId": "StaffController_resendInvite",
+        "parameters": [
+          {
+            "name": "membershipId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Revoke previous unused invitation tokens and issue a fresh short-lived link",
+        "tags": ["Staff & delegation"]
+      }
+    },
+    "/v1/staff/{membershipId}": {
+      "patch": {
+        "operationId": "StaffController_update",
+        "parameters": [
+          {
+            "name": "membershipId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Change role template and/or permissions for staff reporting to you",
+        "tags": ["Staff & delegation"]
+      }
+    },
+    "/v1/staff/{membershipId}/disable": {
+      "post": {
+        "operationId": "StaffController_disable",
+        "parameters": [
+          {
+            "name": "membershipId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Offboard/disable staff: revokes sessions, optionally reassigns direct reports",
+        "tags": ["Staff & delegation"]
+      }
+    },
+    "/v1/settings": {
+      "get": {
+        "operationId": "SettingsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List typed tenant settings with defaults",
+        "tags": ["Settings"]
+      }
+    },
+    "/v1/settings/entitlements": {
+      "get": {
+        "operationId": "SettingsController_entitlements",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List enabled platform modules for this tenant (vendor billing deferred per C-03)",
+        "tags": ["Settings"]
+      }
+    },
+    "/v1/settings/entitlements/{module}": {
+      "put": {
+        "operationId": "SettingsController_updateEntitlement",
+        "parameters": [
+          {
+            "name": "module",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Toggle a module entitlement flag for this tenant (audited)",
+        "tags": ["Settings"]
+      }
+    },
+    "/v1/settings/branch/{branchId}": {
+      "get": {
+        "operationId": "SettingsController_listBranch",
+        "parameters": [
+          {
+            "name": "branchId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List typed branch-scoped settings with defaults",
+        "tags": ["Settings"]
+      }
+    },
+    "/v1/settings/branch/{branchId}/{key}": {
+      "put": {
+        "operationId": "SettingsController_updateBranch",
+        "parameters": [
+          {
+            "name": "branchId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Update one typed branch-scoped setting (audited with before/after)",
+        "tags": ["Settings"]
+      }
+    },
+    "/v1/settings/{key}": {
+      "put": {
+        "operationId": "SettingsController_update",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Update one typed tenant setting or secret reference (raw secrets rejected)",
+        "tags": ["Settings"]
+      }
+    },
+    "/v1/audit": {
+      "get": {
+        "operationId": "AuditController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Read this ISP workspace audit trail (newest first, cursor paginated)",
+        "tags": ["Audit trail"]
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "operationId": "FilesController_upload",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Upload a file (max 5 MB; PDF, PNG, JPEG, text or CSV)",
+        "tags": ["Files"]
+      },
+      "get": {
+        "operationId": "FilesController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "List files in this ISP workspace",
+        "tags": ["Files"]
+      }
+    },
+    "/v1/files/{id}/download": {
+      "get": {
+        "operationId": "FilesController_download",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Download a file (authorization is checked fresh on every download)",
+        "tags": ["Files"]
+      }
+    },
+    "/v1/dashboard": {
+      "get": {
+        "operationId": "DashboardController_summary",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "isp_session": []
+          }
+        ],
+        "summary": "Summary cards for the signed-in staff member (respects branch scope and permissions)",
+        "tags": ["Dashboard"]
+      }
+    }
+  },
+  "info": {
+    "title": "ISP CRM Platform API",
+    "description": "Phase 1 — Foundation & Identity. Success responses use `{ data, meta? }`. Errors use `{ error: { code, message, fields?, requestId } }`. Browser clients authenticate with the HTTP-only `isp_session` cookie and echo `isp_csrf` in the `X-CSRF-Token` header on writes. API clients may send `Authorization: Bearer <token>`.",
+    "version": "0.1.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [],
+  "components": {
+    "securitySchemes": {
+      "cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "isp_session"
+      },
+      "bearer": {
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "type": "http"
+      }
+    },
+    "schemas": {}
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "name": "isp-crm-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Multi-tenant ISP CRM, AAA and billing platform — Phase 1 foundation",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "lint": "eslint packages apps scripts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "npm run lint && tsc -b tsconfig.build.json && npm run typecheck -w @isp/web",
+    "db:generate": "prisma generate --schema packages/database/prisma/schema.prisma",
+    "db:migrate": "prisma migrate deploy --schema packages/database/prisma/schema.prisma",
+    "db:migrate:status": "prisma migrate status --schema packages/database/prisma/schema.prisma",
+    "db:seed": "tsx packages/database/src/seed.ts",
+    "bootstrap:owner": "tsx scripts/bootstrap-owner.ts",
+    "openapi": "node apps/api/dist/export-openapi.js",
+    "api-client:generate": "tsx scripts/generate-api-client.ts",
+    "dev:api": "node apps/api/dist/main.js",
+    "dev:worker": "node apps/worker/dist/main.js",
+    "dev:scheduler": "node apps/scheduler/dist/main.js",
+    "dev:web": "npm run dev -w @isp/web",
+    "test": "vitest run",
+    "test:db": "cross-env RUN_DB_TESTS=true vitest run",
+    "postinstall": "prisma generate --schema packages/database/prisma/schema.prisma"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^24.0.0",
+    "cross-env": "^7.0.3",
+    "eslint": "^9.39.0",
+    "prettier": "^3.6.2",
+    "prisma": "6.19.3",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "3.2.7"
+  }
+}

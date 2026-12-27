@@ -1,0 +1,349 @@
+// Phase 1 database schema — foundation & identity.
+// Table and column names are snake_case; Prisma models are PascalCase.
+// Row-level security is added by the migration SQL (not expressible in Prisma schema).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum BranchStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ActorType {
+  USER
+  PLATFORM_OWNER
+  SYSTEM
+}
+
+enum AuditOutcome {
+  SUCCESS
+  DENIED
+}
+
+enum FileStatus {
+  READY
+  QUARANTINED
+  DELETED
+}
+
+model Tenant {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String       @unique
+  status    TenantStatus @default(ACTIVE)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  branches     Branch[]
+  memberships  UserMembership[]
+  invitations  Invitation[]
+  settings     Setting[]
+  auditEvents  AuditEvent[]
+  outboxEvents OutboxEvent[]
+  files        FileObject[]
+
+  @@map("tenants")
+}
+
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  email           String     @unique
+  name            String
+  passwordHash    String?    @map("password_hash")
+  status          UserStatus @default(INVITED)
+  isPlatformOwner Boolean    @default(false) @map("is_platform_owner")
+  mfaEnabled      Boolean    @default(false) @map("mfa_enabled")
+  mfaSecret       String?    @map("mfa_secret")
+  mfaEnrolledAt   DateTime?  @map("mfa_enrolled_at") @db.Timestamptz(6)
+  lastLoginAt     DateTime?  @map("last_login_at") @db.Timestamptz(6)
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships         UserMembership[]
+  sessions            Session[]
+  mfaRecoveryCodes    MfaRecoveryCode[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@map("users")
+}
+
+// Single-use TOTP recovery codes, stored strictly as SHA-256 hashes (global user scope).
+model MfaRecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  codeHash  String    @unique @map("code_hash")
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mfa_recovery_codes")
+}
+
+// Short-lived single-use password reset tokens, stored strictly as SHA-256 hashes.
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+// Global reference data (no tenant_id): seeded from @isp/rbac, read-only to the app role.
+model Permission {
+  code         String   @id
+  family       String
+  label        String
+  tenantScoped Boolean  @map("tenant_scoped")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  roleTemplatePermissions RoleTemplatePermission[]
+  membershipPermissions   MembershipPermission[]
+
+  @@map("permissions")
+}
+
+model RoleTemplate {
+  code        String   @id
+  name        String
+  description String
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  permissions RoleTemplatePermission[]
+
+  @@map("role_templates")
+}
+
+model RoleTemplatePermission {
+  templateCode   String @map("template_code")
+  permissionCode String @map("permission_code")
+
+  template   RoleTemplate @relation(fields: [templateCode], references: [code], onDelete: Cascade)
+  permission Permission   @relation(fields: [permissionCode], references: [code])
+
+  @@id([templateCode, permissionCode])
+  @@map("role_template_permissions")
+}
+
+model Branch {
+  id        String       @id @default(uuid()) @db.Uuid
+  tenantId  String       @map("tenant_id") @db.Uuid
+  name      String
+  code      String
+  status    BranchStatus @default(ACTIVE)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id])
+  memberships UserMembership[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("branches")
+}
+
+// A membership is one person's seat inside one tenant.
+// parentMembershipId is the creator's seat: the ceiling for delegation (C-21).
+model UserMembership {
+  id                 String           @id @default(uuid()) @db.Uuid
+  tenantId           String           @map("tenant_id") @db.Uuid
+  userId             String           @map("user_id") @db.Uuid
+  branchId           String?          @map("branch_id") @db.Uuid
+  parentMembershipId String?          @map("parent_membership_id") @db.Uuid
+  roleTemplateCode   String?          @map("role_template_code")
+  status             MembershipStatus @default(INVITED)
+  createdByUserId    String?          @map("created_by_user_id") @db.Uuid
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id])
+  user        User             @relation(fields: [userId], references: [id])
+  branch      Branch?          @relation(fields: [branchId], references: [id])
+  parent      UserMembership?  @relation("MembershipHierarchy", fields: [parentMembershipId], references: [id])
+  children    UserMembership[] @relation("MembershipHierarchy")
+  permissions MembershipPermission[]
+  invitations Invitation[]
+
+  @@unique([tenantId, userId])
+  @@index([tenantId])
+  @@index([tenantId, branchId])
+  @@index([parentMembershipId])
+  @@map("user_memberships")
+}
+
+// The granted set for a membership. Copied from a template (or hand-picked).
+// The effective set is computed at request time as granted ∩ parent_effective.
+model MembershipPermission {
+  tenantId       String @map("tenant_id") @db.Uuid
+  membershipId   String @map("membership_id") @db.Uuid
+  permissionCode String @map("permission_code")
+
+  membership UserMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  permission Permission     @relation(fields: [permissionCode], references: [code])
+
+  @@id([membershipId, permissionCode])
+  @@index([tenantId])
+  @@map("membership_permissions")
+}
+
+model Invitation {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  membershipId    String    @map("membership_id") @db.Uuid
+  email           String
+  tokenHash       String    @unique @map("token_hash")
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  acceptedAt      DateTime? @map("accepted_at") @db.Timestamptz(6)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant         @relation(fields: [tenantId], references: [id])
+  membership UserMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tenantId, email])
+  @@map("invitations")
+}
+
+// Active sign-in. The JWT references this row (sid); revoking the row locks the token out.
+// permissions snapshots the set frozen into the token at login (to detect "relogin required").
+model Session {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  tenantId     String?   @map("tenant_id") @db.Uuid
+  membershipId String?   @map("membership_id") @db.Uuid
+  branchId     String?   @map("branch_id") @db.Uuid
+  permissions  String[]  @default([])
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(6)
+  ip           String?
+  userAgent    String?   @map("user_agent")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Setting {
+  tenantId        String   @map("tenant_id") @db.Uuid
+  key             String
+  value           Json
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@id([tenantId, key])
+  @@map("settings")
+}
+
+// Append-only. A database trigger rejects UPDATE and DELETE for every role.
+model AuditEvent {
+  id                String       @id @default(uuid()) @db.Uuid
+  tenantId          String?      @map("tenant_id") @db.Uuid
+  actorType         ActorType    @map("actor_type")
+  actorUserId       String?      @map("actor_user_id") @db.Uuid
+  actorMembershipId String?      @map("actor_membership_id") @db.Uuid
+  action            String
+  resourceType      String?      @map("resource_type")
+  resourceId        String?      @map("resource_id")
+  outcome           AuditOutcome @default(SUCCESS)
+  ip                String?
+  userAgent         String?      @map("user_agent")
+  correlationId     String?      @map("correlation_id")
+  metadata          Json?
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, createdAt(sort: Desc), id])
+  @@index([tenantId, action])
+  @@map("audit_events")
+}
+
+// Transactional outbox. Written in the same DB transaction as the business change.
+model OutboxEvent {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String?   @map("tenant_id") @db.Uuid
+  aggregateType String    @map("aggregate_type")
+  aggregateId   String    @map("aggregate_id")
+  type          String
+  schemaVersion Int       @default(1) @map("schema_version")
+  payload       Json      @default("{}")
+  correlationId String?   @map("correlation_id")
+  causationId   String?   @map("causation_id")
+  dedupeKey     String?   @unique @map("dedupe_key")
+  occurredAt    DateTime  @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  attempts      Int       @default(0)
+  lastError     String?   @map("last_error")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id])
+
+  @@index([publishedAt, occurredAt])
+  @@index([tenantId, occurredAt])
+  @@map("outbox_events")
+}
+
+model InboxDeduplication {
+  consumer    String
+  dedupeKey   String   @map("dedupe_key")
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+  result      Json?
+
+  @@id([consumer, dedupeKey])
+  @@map("inbox_deduplication")
+}
+
+model FileObject {
+  id               String     @id @default(uuid()) @db.Uuid
+  tenantId         String     @map("tenant_id") @db.Uuid
+  uploadedByUserId String     @map("uploaded_by_user_id") @db.Uuid
+  filename         String
+  contentType      String     @map("content_type")
+  sizeBytes        Int        @map("size_bytes")
+  sha256           String
+  storageKey       String     @unique @map("storage_key")
+  status           FileStatus @default(READY)
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, createdAt])
+  @@map("file_objects")
+}

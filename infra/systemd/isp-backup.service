@@ -1,0 +1,10 @@
+[Unit]
+Description=ISP Platform nightly PostgreSQL backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=isp
+WorkingDirectory=/opt/isp-platform
+EnvironmentFile=/opt/isp-platform/.env.production
+ExecStart=/usr/bin/bash /opt/isp-platform/scripts/backup.sh

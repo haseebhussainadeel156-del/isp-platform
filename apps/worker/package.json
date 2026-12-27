@@ -1,0 +1,17 @@
+{
+  "name": "@isp/worker",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@isp/config": "0.1.0",
+    "@isp/database": "0.1.0",
+    "@isp/queue": "0.1.0",
+    "bullmq": "5.81.6",
+    "ioredis": "^5.4.1"
+  }
+}

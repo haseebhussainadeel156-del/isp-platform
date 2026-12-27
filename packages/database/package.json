@@ -1,0 +1,19 @@
+{
+  "name": "@isp/database",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@isp/auth": "0.1.0",
+    "@isp/config": "0.1.0",
+    "@isp/rbac": "0.1.0",
+    "@prisma/client": "6.19.3"
+  },
+  "devDependencies": {
+    "prisma": "6.19.3"
+  }
+}
