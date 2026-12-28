@@ -20,6 +20,24 @@ import { SettingsController } from './settings/settings.controller';
 import { SettingsService } from './settings/settings.service';
 import { StaffController } from './staff/staff.controller';
 import { StaffService } from './staff/staff.service';
+import { AreasController } from './areas/areas.controller';
+import { AreasService } from './areas/areas.service';
+import { PoliciesController } from './policies/policies.controller';
+import { PoliciesService } from './policies/policies.service';
+import { PackagesController } from './packages/packages.controller';
+import { PackagesService } from './packages/packages.service';
+import { PricingController } from './pricing/pricing.controller';
+import { PricingService } from './pricing/pricing.service';
+import { SubscribersController } from './subscribers/subscribers.controller';
+import { SubscribersService } from './subscribers/subscribers.service';
+import { BulkJobsController } from './bulk-jobs/bulk-jobs.controller';
+import { BulkJobsService } from './bulk-jobs/bulk-jobs.service';
+import { ImportsController } from './imports/imports.controller';
+import { ImportsService } from './imports/imports.service';
+import { PartnersController } from './partners/partners.controller';
+import { PartnersService } from './partners/partners.service';
+import { SearchController } from './search/search.controller';
+import { SearchService } from './search/search.service';
 
 @Module({
   imports: [DatabaseModule],
@@ -34,6 +52,15 @@ import { StaffService } from './staff/staff.service';
     AuditController,
     FilesController,
     DashboardController,
+    AreasController,
+    PoliciesController,
+    PackagesController,
+    PricingController,
+    SubscribersController,
+    BulkJobsController,
+    ImportsController,
+    PartnersController,
+    SearchController,
   ],
   providers: [
     RbacService,
@@ -44,6 +71,15 @@ import { StaffService } from './staff/staff.service';
     StaffService,
     SettingsService,
     FilesService,
+    AreasService,
+    PoliciesService,
+    PackagesService,
+    PricingService,
+    SubscribersService,
+    BulkJobsService,
+    ImportsService,
+    PartnersService,
+    SearchService,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
 })

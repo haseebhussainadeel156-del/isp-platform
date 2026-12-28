@@ -21,6 +21,7 @@
     "db:migrate:status": "prisma migrate status --schema packages/database/prisma/schema.prisma",
     "db:seed": "tsx packages/database/src/seed.ts",
     "bootstrap:owner": "tsx scripts/bootstrap-owner.ts",
+    "gen:data": "tsx packages/testing/src/cli.ts",
     "openapi": "node apps/api/dist/export-openapi.js",
     "api-client:generate": "tsx scripts/generate-api-client.ts",
     "dev:api": "node apps/api/dist/main.js",

@@ -58,13 +58,40 @@ model Tenant {
   createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  branches     Branch[]
-  memberships  UserMembership[]
-  invitations  Invitation[]
-  settings     Setting[]
-  auditEvents  AuditEvent[]
-  outboxEvents OutboxEvent[]
-  files        FileObject[]
+  branches                   Branch[]
+  memberships                UserMembership[]
+  invitations                Invitation[]
+  settings                   Setting[]
+  auditEvents                AuditEvent[]
+  outboxEvents               OutboxEvent[]
+  files                      FileObject[]
+  areas                      Area[]
+  areaGroups                 AreaGroup[]
+  areaGroupMembers           AreaGroupMember[]
+  staffAreaScopes            StaffAreaScope[]
+  radiusPolicies             RadiusPolicy[]
+  radiusPolicyVersions       RadiusPolicyVersion[]
+  allocationRules            AllocationRule[]
+  packages                   Package[]
+  packageVersions            PackageVersion[]
+  resellerPackageAssignments ResellerPackageAssignment[]
+  customerPriceAgreements    CustomerPriceAgreement[]
+  subscribers                Subscriber[]
+  subscriberServices         SubscriberService[]
+  serviceRenewals            ServiceRenewal[]
+  serviceStateHistory        ServiceStateHistory[]
+  customFieldDefinitions     CustomFieldDefinition[]
+  subscriberNotes            SubscriberNote[]
+  subscriberDocuments        SubscriberDocument[]
+  bulkJobs                   BulkJob[]
+  bulkJobItems               BulkJobItem[]
+  importJobs                 ImportJob[]
+  importJobRows              ImportJobRow[]
+  exportJobs                 ExportJob[]
+  partners                   Partner[]
+  partnerWallets             PartnerWallet[]
+  walletJournalLines         WalletJournalLine[]
+  savedViews                 SavedView[]
 
   @@map("tenants")
 }
@@ -194,6 +221,7 @@ model UserMembership {
   children    UserMembership[] @relation("MembershipHierarchy")
   permissions MembershipPermission[]
   invitations Invitation[]
+  areaScopes  StaffAreaScope[]
 
   @@unique([tenantId, userId])
   @@index([tenantId])
@@ -346,4 +374,925 @@ model FileObject {
 
   @@index([tenantId, createdAt])
   @@map("file_objects")
+}
+
+// ===========================================================================
+// Phase 2 — Stage E: Catalog Foundation
+// ===========================================================================
+
+enum AreaType {
+  REGION
+  CITY
+  ZONE
+  STREET
+  OTHER
+}
+
+enum AreaStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CatalogRecordStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum CatalogVersionState {
+  DRAFT
+  PUBLISHED
+  SUPERSEDED
+}
+
+enum PackageServiceType {
+  PPPOE
+  HOTSPOT
+  STATIC_IP
+  DHCP
+  FTTH
+  OTHER
+}
+
+enum PackageVisibility {
+  PUBLIC
+  INTERNAL
+  PARTNER_ONLY
+}
+
+enum PackageApplyMode {
+  NEW_PURCHASES_ONLY
+  NEXT_RENEWAL
+  IMMEDIATE_POLICY
+  CONTROLLED_MIGRATION
+}
+
+enum BillingCycleType {
+  FIXED_DAYS
+  CALENDAR_MONTH
+  FIXED_DATE_EXPIRY
+}
+
+enum QuotaExhaustionBehavior {
+  THROTTLE
+  DISCONNECT
+  REDIRECT
+  NOTIFY_ONLY
+}
+
+enum ExpiredBehavior {
+  RESTRICT
+  DISCONNECT
+  REDIRECT
+}
+
+enum AllocationOverlapStrategy {
+  HIGHEST_PRIORITY
+  MOST_SPECIFIC
+  LOWEST_RATE
+}
+
+// E1 — Areas & geography
+model Area {
+  id        String     @id @default(uuid()) @db.Uuid
+  tenantId  String     @map("tenant_id") @db.Uuid
+  parentId  String?    @map("parent_id") @db.Uuid
+  name      String
+  code      String
+  areaType  AreaType   @default(ZONE) @map("area_type")
+  sortOrder Int        @default(0) @map("sort_order")
+  latitude  Float?
+  longitude Float?
+  status    AreaStatus @default(ACTIVE)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant       Tenant            @relation(fields: [tenantId], references: [id])
+  parent       Area?             @relation("AreaHierarchy", fields: [parentId], references: [id], onDelete: Restrict)
+  children     Area[]            @relation("AreaHierarchy")
+  groupMembers AreaGroupMember[]
+  staffScopes  StaffAreaScope[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, parentId])
+  @@map("areas")
+}
+
+model AreaGroup {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  name        String
+  code        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant  Tenant            @relation(fields: [tenantId], references: [id])
+  members AreaGroupMember[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("area_groups")
+}
+
+model AreaGroupMember {
+  tenantId    String   @map("tenant_id") @db.Uuid
+  areaGroupId String   @map("area_group_id") @db.Uuid
+  areaId      String   @map("area_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant    @relation(fields: [tenantId], references: [id])
+  group  AreaGroup @relation(fields: [areaGroupId], references: [id], onDelete: Cascade)
+  area   Area      @relation(fields: [areaId], references: [id], onDelete: Restrict)
+
+  @@id([areaGroupId, areaId])
+  @@index([tenantId])
+  @@index([tenantId, areaId])
+  @@map("area_group_members")
+}
+
+// Staff area scopes are independent of branch_id per master plan §9.3.
+model StaffAreaScope {
+  tenantId     String   @map("tenant_id") @db.Uuid
+  membershipId String   @map("membership_id") @db.Uuid
+  areaId       String   @map("area_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant         @relation(fields: [tenantId], references: [id])
+  membership UserMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  area       Area           @relation(fields: [areaId], references: [id], onDelete: Restrict)
+
+  @@id([membershipId, areaId])
+  @@index([tenantId])
+  @@index([tenantId, areaId])
+  @@map("staff_area_scopes")
+}
+
+// E3 — Vendor-neutral RADIUS policy model (§16.3)
+model RadiusPolicy {
+  id                  String                    @id @default(uuid()) @db.Uuid
+  tenantId            String                    @map("tenant_id") @db.Uuid
+  code                String
+  name                String
+  description         String?
+  status              CatalogRecordStatus       @default(ACTIVE)
+  overlapStrategy     AllocationOverlapStrategy @default(HIGHEST_PRIORITY) @map("overlap_strategy")
+  minDebounceSeconds  Int                       @default(300) @map("min_debounce_seconds")
+  fallbackRate        Json?                     @map("fallback_rate")
+  latestVersionNumber Int                       @default(1) @map("latest_version_number")
+  publishedVersionId  String?                   @map("published_version_id") @db.Uuid
+  createdAt           DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant          Tenant                @relation(fields: [tenantId], references: [id])
+  versions        RadiusPolicyVersion[]
+  allocationRules AllocationRule[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("radius_policies")
+}
+
+model RadiusPolicyVersion {
+  id                String              @id @default(uuid()) @db.Uuid
+  tenantId          String              @map("tenant_id") @db.Uuid
+  policyId          String              @map("policy_id") @db.Uuid
+  versionNumber     Int                 @map("version_number")
+  state             CatalogVersionState @default(DRAFT)
+  spec              Json
+  previewSnapshot   Json?               @map("preview_snapshot")
+  previewDigest     String?             @map("preview_digest")
+  previewedAt       DateTime?           @map("previewed_at") @db.Timestamptz(6)
+  previewedByUserId String?             @map("previewed_by_user_id") @db.Uuid
+  publishedAt       DateTime?           @map("published_at") @db.Timestamptz(6)
+  publishedByUserId String?             @map("published_by_user_id") @db.Uuid
+  changeNotes       String?             @map("change_notes")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant          Tenant           @relation(fields: [tenantId], references: [id])
+  policy          RadiusPolicy     @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  packageVersions PackageVersion[]
+
+  @@unique([policyId, versionNumber])
+  @@index([tenantId])
+  @@map("radius_policy_versions")
+}
+
+// E4 — Dynamic time/day bandwidth allocation rules (§11.3)
+model AllocationRule {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  policyId          String   @map("policy_id") @db.Uuid
+  name              String
+  daysOfWeek        Int[]    @map("days_of_week")
+  startMinute       Int      @map("start_minute")
+  endMinute         Int      @map("end_minute")
+  priority          Int      @default(10)
+  enabled           Boolean  @default(true)
+  downloadKbps      Int      @map("download_kbps")
+  uploadKbps        Int      @map("upload_kbps")
+  burstDownloadKbps Int?     @map("burst_download_kbps")
+  burstUploadKbps   Int?     @map("burst_upload_kbps")
+  queuePriority     Int?     @map("queue_priority")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant       @relation(fields: [tenantId], references: [id])
+  policy RadiusPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, policyId])
+  @@map("allocation_rules")
+}
+
+// E2 — Package catalog + versioning (§11.1–11.2, §11.4–11.5)
+model Package {
+  id                  String             @id @default(uuid()) @db.Uuid
+  tenantId            String             @map("tenant_id") @db.Uuid
+  code                String
+  name                String
+  description         String?
+  serviceType         PackageServiceType @default(PPPOE) @map("service_type")
+  visibility          PackageVisibility  @default(PUBLIC)
+  enabled             Boolean            @default(true)
+  archivedAt          DateTime?          @map("archived_at") @db.Timestamptz(6)
+  latestVersionNumber Int                @default(1) @map("latest_version_number")
+  publishedVersionId  String?            @map("published_version_id") @db.Uuid
+  createdAt           DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant              Tenant                      @relation(fields: [tenantId], references: [id])
+  versions            PackageVersion[]
+  resellerAssignments ResellerPackageAssignment[]
+  customerAgreements  CustomerPriceAgreement[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("packages")
+}
+
+model PackageVersion {
+  id                         String                  @id @default(uuid()) @db.Uuid
+  tenantId                   String                  @map("tenant_id") @db.Uuid
+  packageId                  String                  @map("package_id") @db.Uuid
+  versionNumber              Int                     @map("version_number")
+  state                      CatalogVersionState     @default(DRAFT)
+  applyMode                  PackageApplyMode        @default(NEW_PURCHASES_ONLY) @map("apply_mode")
+  billingCycleType           BillingCycleType        @default(CALENDAR_MONTH) @map("billing_cycle_type")
+  billingCycleDays           Int?                    @map("billing_cycle_days")
+  fixedExpiryDay             Int?                    @map("fixed_expiry_day")
+  fixedExpiryMonth           Int?                    @map("fixed_expiry_month")
+  renewalLimit               Int?                    @map("renewal_limit")
+  trialEligible              Boolean                 @default(false) @map("trial_eligible")
+  graceDays                  Int                     @default(0) @map("grace_days")
+  downloadKbps               Int                     @map("download_kbps")
+  uploadKbps                 Int                     @map("upload_kbps")
+  burstDownloadKbps          Int?                    @map("burst_download_kbps")
+  burstUploadKbps            Int?                    @map("burst_upload_kbps")
+  burstThresholdDownloadKbps Int?                    @map("burst_threshold_download_kbps")
+  burstThresholdUploadKbps   Int?                    @map("burst_threshold_upload_kbps")
+  burstTimeSeconds           Int?                    @map("burst_time_seconds")
+  priority                   Int                     @default(8)
+  dataQuotaMb                BigInt?                 @map("data_quota_mb")
+  sessionTimeQuotaMinutes    Int?                    @map("session_time_quota_minutes")
+  quotaExhaustionBehavior    QuotaExhaustionBehavior @default(THROTTLE) @map("quota_exhaustion_behavior")
+  expiredBehavior            ExpiredBehavior         @default(RESTRICT) @map("expired_behavior")
+  radiusPolicyVersionId      String?                 @map("radius_policy_version_id") @db.Uuid
+  currency                   String                  @default("USD")
+  standardRetailMinor        BigInt                  @map("standard_retail_minor")
+  baseCostMinor              BigInt                  @default(0) @map("base_cost_minor")
+  installationFeeMinor       BigInt                  @default(0) @map("installation_fee_minor")
+  depositMinor               BigInt                  @default(0) @map("deposit_minor")
+  renewalChargeMinor         BigInt?                 @map("renewal_charge_minor")
+  taxFeeRules                Json                    @default("[]") @map("tax_fee_rules")
+  eligibleBranchIds          String[]                @default([]) @map("eligible_branch_ids") @db.Uuid
+  eligibleAreaIds            String[]                @default([]) @map("eligible_area_ids") @db.Uuid
+  snapshot                   Json?
+  changeNotes                String?                 @map("change_notes")
+  publishedAt                DateTime?               @map("published_at") @db.Timestamptz(6)
+  publishedByUserId          String?                 @map("published_by_user_id") @db.Uuid
+  createdAt                  DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant              Tenant               @relation(fields: [tenantId], references: [id])
+  package             Package              @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  radiusPolicyVersion RadiusPolicyVersion? @relation(fields: [radiusPolicyVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([packageId, versionNumber])
+  @@index([tenantId])
+  @@map("package_versions")
+}
+
+// E5 — Three-layer price wiring (C-18 / C-19).
+// Note: resellerRef and subscriberRef hold UUIDs so Stage F1/G1 attach FKs cleanly without rework.
+model ResellerPackageAssignment {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @map("tenant_id") @db.Uuid
+  resellerRef         String    @map("reseller_ref") @db.Uuid
+  packageId           String    @map("package_id") @db.Uuid
+  wholesaleMinor      BigInt    @map("wholesale_minor")
+  resellerRetailMinor BigInt?   @map("reseller_retail_minor")
+  currency            String    @default("USD")
+  effectiveFrom       DateTime  @default(now()) @map("effective_from") @db.Timestamptz(6)
+  effectiveTo         DateTime? @map("effective_to") @db.Timestamptz(6)
+  reason              String?
+  createdByUserId     String?   @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  package Package @relation(fields: [packageId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, resellerRef, packageId, effectiveFrom])
+  @@map("reseller_package_assignments")
+}
+
+model CustomerPriceAgreement {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  subscriberRef     String    @map("subscriber_ref") @db.Uuid
+  packageId         String    @map("package_id") @db.Uuid
+  resellerRef       String?   @map("reseller_ref") @db.Uuid
+  agreedRetailMinor BigInt    @map("agreed_retail_minor")
+  currency          String    @default("USD")
+  effectiveFrom     DateTime  @default(now()) @map("effective_from") @db.Timestamptz(6)
+  effectiveTo       DateTime? @map("effective_to") @db.Timestamptz(6)
+  isAdminOverride   Boolean   @default(false) @map("is_admin_override")
+  overrideReason    String?   @map("override_reason")
+  createdByUserId   String?   @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  package Package @relation(fields: [packageId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, subscriberRef, packageId, effectiveFrom])
+  @@map("customer_price_agreements")
+}
+
+// ===========================================================================
+// Phase 2 — Stage F: Subscriber CRM, Lifecycle, Bulk Ops & Import/Export
+// ===========================================================================
+
+enum SubscriberType {
+  INDIVIDUAL
+  BUSINESS
+}
+
+enum SubscriberStatus {
+  PROSPECT
+  ACTIVE
+  SUSPENDED
+  TERMINATED
+}
+
+enum BillingType {
+  PREPAID
+  POSTPAID
+}
+
+enum ServiceStatus {
+  DRAFT
+  PENDING_PROVISIONING
+  ACTIVE
+  GRACE
+  SUSPENDED
+  EXPIRED
+  FAILED
+  TERMINATED
+}
+
+enum InvoiceBehavior {
+  NONE_PHASE_2
+  DRAFT_INVOICE_PHASE_3
+  PAID_REQUIRED_PHASE_3
+}
+
+enum ProvisionStatus {
+  NOT_REQUESTED
+  QUEUED
+  SUCCEEDED
+  FAILED
+}
+
+enum CustomFieldEntityType {
+  SUBSCRIBER
+  SERVICE
+}
+
+enum CustomFieldDataType {
+  TEXT
+  NUMBER
+  BOOLEAN
+  DATE
+  SELECT
+}
+
+enum BulkJobType {
+  BULK_OWNER_CHANGE
+  BULK_SUSPEND
+  BULK_TERMINATE
+}
+
+enum BulkJobStatus {
+  PREVIEW
+  RUNNING
+  COMPLETED
+  PARTIAL
+  CANCELLED
+  FAILED
+}
+
+enum BulkJobItemStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum ImportDuplicatePolicy {
+  REJECT
+  UPDATE
+  SKIP
+}
+
+enum ImportJobStatus {
+  VALIDATED
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum ImportRowValidationStatus {
+  VALID
+  WARNING
+  INVALID
+}
+
+enum ImportRowExecStatus {
+  PENDING
+  SUCCEEDED
+  UPDATED
+  SKIPPED
+  FAILED
+}
+
+enum ExportJobStatus {
+  PENDING
+  READY
+  EXPIRED
+  FAILED
+}
+
+model Subscriber {
+  id                 String           @id @default(uuid()) @db.Uuid
+  tenantId           String           @map("tenant_id") @db.Uuid
+  reference          String
+  type               SubscriberType   @default(INDIVIDUAL)
+  displayName        String           @map("display_name")
+  legalName          String?          @map("legal_name")
+  companyName        String?          @map("company_name")
+  email              String?
+  emailNormalized    String?          @map("email_normalized")
+  phone              String
+  phoneNormalized    String           @map("phone_normalized")
+  secondaryPhone     String?          @map("secondary_phone")
+  identityType       String?          @map("identity_type")
+  identityNumber     String?          @map("identity_number")
+  identityNormalized String?          @map("identity_normalized")
+  identityVerified   Boolean          @default(false) @map("identity_verified")
+  preferredLanguage  String?          @map("preferred_language")
+  timezone           String?
+  branchId           String?          @map("branch_id") @db.Uuid
+  areaId             String?          @map("area_id") @db.Uuid
+  ownerMembershipId  String?          @map("owner_membership_id") @db.Uuid
+  partnerRef         String?          @map("partner_ref") @db.Uuid
+  acquisitionSource  String?          @map("acquisition_source")
+  billingAddress     Json?            @map("billing_address")
+  installAddress     Json?            @map("install_address")
+  latitude           Float?
+  longitude          Float?
+  billingType        BillingType      @default(PREPAID) @map("billing_type")
+  taxExempt          Boolean          @default(false) @map("tax_exempt")
+  creditTermsDays    Int              @default(0) @map("credit_terms_days")
+  depositMinor       BigInt           @default(0) @map("deposit_minor")
+  status             SubscriberStatus @default(PROSPECT)
+  tags               String[]         @default([])
+  customFields       Json             @default("{}") @map("custom_fields")
+  terminatedAt       DateTime?        @map("terminated_at") @db.Timestamptz(6)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant    Tenant               @relation(fields: [tenantId], references: [id])
+  services  SubscriberService[]
+  notes     SubscriberNote[]
+  documents SubscriberDocument[]
+
+  @@unique([tenantId, reference])
+  @@index([tenantId, status])
+  @@index([tenantId, branchId])
+  @@index([tenantId, areaId])
+  @@index([tenantId, phoneNormalized])
+  @@index([tenantId, emailNormalized])
+  @@index([tenantId, identityNormalized])
+  @@map("subscribers")
+}
+
+model SubscriberService {
+  id                    String             @id @default(uuid()) @db.Uuid
+  tenantId              String             @map("tenant_id") @db.Uuid
+  subscriberId          String             @map("subscriber_id") @db.Uuid
+  packageId             String             @map("package_id") @db.Uuid
+  packageVersionId      String             @map("package_version_id") @db.Uuid
+  packageSnapshot       Json               @map("package_snapshot")
+  radiusPolicyVersionId String?            @map("radius_policy_version_id") @db.Uuid
+  connectionType        PackageServiceType @default(PPPOE) @map("connection_type")
+  username              String
+  usernameNormalized    String             @map("username_normalized")
+  credentialRef         String?            @map("credential_ref")
+  nasGroupPlaceholder   String?            @map("nas_group_placeholder")
+  status                ServiceStatus      @default(DRAFT)
+  provisionStatus       ProvisionStatus    @default(NOT_REQUESTED) @map("provision_status")
+  invoiceBehavior       InvoiceBehavior    @default(NONE_PHASE_2) @map("invoice_behavior")
+  billingCycleType      BillingCycleType   @default(CALENDAR_MONTH) @map("billing_cycle_type")
+  anchorDay             Int?               @map("anchor_day")
+  currentPeriodStart    DateTime?          @map("current_period_start") @db.Timestamptz(6)
+  currentPeriodEnd      DateTime?          @map("current_period_end") @db.Timestamptz(6)
+  graceEndsAt           DateTime?          @map("grace_ends_at") @db.Timestamptz(6)
+  autoRenew             Boolean            @default(false) @map("auto_renew")
+  agreedMonthlyMinor    BigInt             @map("agreed_monthly_minor")
+  currency              String             @default("USD")
+  customFields          Json               @default("{}") @map("custom_fields")
+  lastReconciledAt      DateTime?          @map("last_reconciled_at") @db.Timestamptz(6)
+  suspendedReason       String?            @map("suspended_reason")
+  terminatedAt          DateTime?          @map("terminated_at") @db.Timestamptz(6)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant                @relation(fields: [tenantId], references: [id])
+  subscriber Subscriber            @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  renewals   ServiceRenewal[]
+  history    ServiceStateHistory[]
+
+  @@unique([tenantId, usernameNormalized])
+  @@index([tenantId, subscriberId])
+  @@index([tenantId, status])
+  @@map("subscriber_services")
+}
+
+// F4 — Idempotent renewal ledger (double-click / replay physically prevented by unique keys)
+model ServiceRenewal {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  serviceId        String   @map("service_id") @db.Uuid
+  idempotencyKey   String   @map("idempotency_key")
+  periodKey        String   @map("period_key")
+  periodStart      DateTime @map("period_start") @db.Timestamptz(6)
+  periodEnd        DateTime @map("period_end") @db.Timestamptz(6)
+  days             Int
+  amountMinor      BigInt   @map("amount_minor")
+  currency         String   @default("USD")
+  packageVersionId String   @map("package_version_id") @db.Uuid
+  createdByUserId  String?  @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant            @relation(fields: [tenantId], references: [id])
+  service SubscriberService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, idempotencyKey])
+  @@unique([serviceId, periodKey])
+  @@index([tenantId, serviceId])
+  @@map("service_renewals")
+}
+
+model ServiceStateHistory {
+  id          String        @id @default(uuid()) @db.Uuid
+  tenantId    String        @map("tenant_id") @db.Uuid
+  serviceId   String        @map("service_id") @db.Uuid
+  command     String
+  fromState   ServiceStatus @map("from_state")
+  toState     ServiceStatus @map("to_state")
+  reason      String?
+  metadata    Json?
+  actorUserId String?       @map("actor_user_id") @db.Uuid
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant            @relation(fields: [tenantId], references: [id])
+  service SubscriberService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, serviceId, createdAt])
+  @@map("service_state_history")
+}
+
+model CustomFieldDefinition {
+  id              String                @id @default(uuid()) @db.Uuid
+  tenantId        String                @map("tenant_id") @db.Uuid
+  entityType      CustomFieldEntityType @default(SUBSCRIBER) @map("entity_type")
+  key             String
+  label           String
+  fieldType       CustomFieldDataType   @default(TEXT) @map("field_type")
+  required        Boolean               @default(false)
+  options         String[]              @default([])
+  validationRegex String?               @map("validation_regex")
+  sortOrder       Int                   @default(0) @map("sort_order")
+  enabled         Boolean               @default(true)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, entityType, key])
+  @@index([tenantId, entityType])
+  @@map("custom_field_definitions")
+}
+
+model SubscriberNote {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  subscriberId String   @map("subscriber_id") @db.Uuid
+  authorUserId String?  @map("author_user_id") @db.Uuid
+  body         String
+  isInternal   Boolean  @default(true) @map("is_internal")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id])
+  subscriber Subscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, subscriberId, createdAt])
+  @@map("subscriber_notes")
+}
+
+model SubscriberDocument {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  subscriberId     String    @map("subscriber_id") @db.Uuid
+  fileId           String    @map("file_id") @db.Uuid
+  docType          String    @map("doc_type")
+  label            String
+  verified         Boolean   @default(false)
+  verifiedByUserId String?   @map("verified_by_user_id") @db.Uuid
+  verifiedAt       DateTime? @map("verified_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id])
+  subscriber Subscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, subscriberId])
+  @@map("subscriber_documents")
+}
+
+// F5 — Bulk operations framework (§10.8)
+model BulkJob {
+  id                  String        @id @default(uuid()) @db.Uuid
+  tenantId            String        @map("tenant_id") @db.Uuid
+  jobType             BulkJobType   @map("job_type")
+  status              BulkJobStatus @default(PREVIEW)
+  filterSnapshot      Json          @default("{}") @map("filter_snapshot")
+  targetIds           String[]      @default([]) @map("target_ids") @db.Uuid
+  payload             Json          @default("{}")
+  totalCount          Int           @default(0) @map("total_count")
+  processedCount      Int           @default(0) @map("processed_count")
+  succeededCount      Int           @default(0) @map("succeeded_count")
+  failedCount         Int           @default(0) @map("failed_count")
+  cancelledCount      Int           @default(0) @map("cancelled_count")
+  lastCheckpointIndex Int           @default(-1) @map("last_checkpoint_index")
+  cancelRequested     Boolean       @default(false) @map("cancel_requested")
+  createdByUserId     String?       @map("created_by_user_id") @db.Uuid
+  startedAt           DateTime?     @map("started_at") @db.Timestamptz(6)
+  completedAt         DateTime?     @map("completed_at") @db.Timestamptz(6)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id])
+  items  BulkJobItem[]
+
+  @@index([tenantId, createdAt])
+  @@map("bulk_jobs")
+}
+
+model BulkJobItem {
+  id           String            @id @default(uuid()) @db.Uuid
+  tenantId     String            @map("tenant_id") @db.Uuid
+  jobId        String            @map("job_id") @db.Uuid
+  targetId     String            @map("target_id") @db.Uuid
+  itemIndex    Int               @map("item_index")
+  status       BulkJobItemStatus @default(PENDING)
+  errorCode    String?           @map("error_code")
+  errorMessage String?           @map("error_message")
+  processedAt  DateTime?         @map("processed_at") @db.Timestamptz(6)
+
+  tenant Tenant  @relation(fields: [tenantId], references: [id])
+  job    BulkJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, targetId])
+  @@index([tenantId, jobId, status])
+  @@map("bulk_job_items")
+}
+
+// F6 — Import / export (§10.7)
+model ImportJob {
+  id              String                @id @default(uuid()) @db.Uuid
+  tenantId        String                @map("tenant_id") @db.Uuid
+  fileId          String?               @map("file_id") @db.Uuid
+  filename        String
+  fileSha256      String                @map("file_sha256")
+  templateVersion String                @default("v1") @map("template_version")
+  duplicatePolicy ImportDuplicatePolicy @default(REJECT) @map("duplicate_policy")
+  columnMapping   Json                  @default("{}") @map("column_mapping")
+  status          ImportJobStatus       @default(VALIDATED)
+  totalRows       Int                   @default(0) @map("total_rows")
+  validRows       Int                   @default(0) @map("valid_rows")
+  warningRows     Int                   @default(0) @map("warning_rows")
+  invalidRows     Int                   @default(0) @map("invalid_rows")
+  importedRows    Int                   @default(0) @map("imported_rows")
+  updatedRows     Int                   @default(0) @map("updated_rows")
+  skippedRows     Int                   @default(0) @map("skipped_rows")
+  failedRows      Int                   @default(0) @map("failed_rows")
+  createdByUserId String?               @map("created_by_user_id") @db.Uuid
+  completedAt     DateTime?             @map("completed_at") @db.Timestamptz(6)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant         @relation(fields: [tenantId], references: [id])
+  rows   ImportJobRow[]
+
+  @@index([tenantId, createdAt])
+  @@map("import_jobs")
+}
+
+model ImportJobRow {
+  id               String                    @id @default(uuid()) @db.Uuid
+  tenantId         String                    @map("tenant_id") @db.Uuid
+  jobId            String                    @map("job_id") @db.Uuid
+  rowNumber        Int                       @map("row_number")
+  rawData          Json                      @map("raw_data")
+  normalizedData   Json?                     @map("normalized_data")
+  validationStatus ImportRowValidationStatus @map("validation_status")
+  execStatus       ImportRowExecStatus       @default(PENDING) @map("exec_status")
+  errors           Json                      @default("[]")
+  idempotencyKey   String                    @map("idempotency_key")
+  subscriberId     String?                   @map("subscriber_id") @db.Uuid
+  attempts         Int                       @default(0)
+  lastError        String?                   @map("last_error")
+
+  tenant Tenant    @relation(fields: [tenantId], references: [id])
+  job    ImportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, rowNumber])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, jobId, execStatus])
+  @@map("import_job_rows")
+}
+
+model ExportJob {
+  id              String          @id @default(uuid()) @db.Uuid
+  tenantId        String          @map("tenant_id") @db.Uuid
+  entityType      String          @default("SUBSCRIBERS") @map("entity_type")
+  filterSnapshot  Json            @default("{}") @map("filter_snapshot")
+  branchScopeId   String?         @map("branch_scope_id") @db.Uuid
+  status          ExportJobStatus @default(PENDING)
+  fileId          String?         @map("file_id") @db.Uuid
+  rowCount        Int             @default(0) @map("row_count")
+  expiresAt       DateTime        @map("expires_at") @db.Timestamptz(6)
+  downloadCount   Int             @default(0) @map("download_count")
+  createdByUserId String?         @map("created_by_user_id") @db.Uuid
+  completedAt     DateTime?       @map("completed_at") @db.Timestamptz(6)
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, createdAt])
+  @@map("export_jobs")
+}
+
+// ===========================================================================
+// Phase 2 — Stage G: Partner Hierarchy, Wallet Shell & Saved Views
+// ===========================================================================
+
+enum PartnerTier {
+  FRANCHISE
+  DEALER
+  SUB_DEALER
+}
+
+enum PartnerStatus {
+  ACTIVE
+  SUSPENDED
+  INACTIVE
+}
+
+enum WalletJournalLineType {
+  DEPOSIT
+  TRANSFER
+  WHOLESALE_DEBIT
+  MARGIN_CREDIT
+  IOU_CHARGE
+  IOU_REPAYMENT
+  HOLD
+  RELEASE
+  REVERSAL
+  ADJUSTMENT
+}
+
+enum SavedViewEntityType {
+  SUBSCRIBERS
+  PACKAGES
+  PARTNERS
+}
+
+enum SavedViewScope {
+  PERSONAL
+  SHARED_TENANT
+  SHARED_BRANCH
+}
+
+// G1 — Single typed partner hierarchy (Model A: FRANCHISE -> DEALER -> SUB_DEALER, WS-PRO-001)
+model Partner {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @map("tenant_id") @db.Uuid
+  parentPartnerId String?       @map("parent_partner_id") @db.Uuid
+  tier            PartnerTier
+  code            String
+  name            String
+  status          PartnerStatus @default(ACTIVE)
+  branchId        String?       @map("branch_id") @db.Uuid
+  membershipId    String?       @map("membership_id") @db.Uuid
+  contactEmail    String?       @map("contact_email")
+  contactPhone    String?       @map("contact_phone")
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Tenant         @relation(fields: [tenantId], references: [id])
+  parent   Partner?       @relation("PartnerHierarchy", fields: [parentPartnerId], references: [id], onDelete: Restrict)
+  children Partner[]      @relation("PartnerHierarchy")
+  wallet   PartnerWallet?
+
+  @@unique([tenantId, code])
+  @@index([tenantId, parentPartnerId])
+  @@index([tenantId, tier])
+  @@map("partners")
+}
+
+// G2 — Partner wallet shell (SCHEMA ONLY in Phase 2; ledger postings arrive in Phase 3)
+// Holds/pending/IOU fields wired for C-17 2-hour pending rule and WS-RATE-004.
+model PartnerWallet {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  partnerId             String   @unique @map("partner_id") @db.Uuid
+  currency              String   @default("USD")
+  availableBalanceMinor BigInt   @default(0) @map("available_balance_minor")
+  pendingBalanceMinor   BigInt   @default(0) @map("pending_balance_minor")
+  heldBalanceMinor      BigInt   @default(0) @map("held_balance_minor")
+  iouBalanceMinor       BigInt   @default(0) @map("iou_balance_minor")
+  iouCapMinor           BigInt   @default(0) @map("iou_cap_minor")
+  version               Int      @default(0)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant  Tenant              @relation(fields: [tenantId], references: [id])
+  partner Partner             @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  lines   WalletJournalLine[]
+
+  @@index([tenantId])
+  @@map("partner_wallets")
+}
+
+model WalletJournalLine {
+  id             String                @id @default(uuid()) @db.Uuid
+  tenantId       String                @map("tenant_id") @db.Uuid
+  walletId       String                @map("wallet_id") @db.Uuid
+  entryGroupId   String                @map("entry_group_id") @db.Uuid
+  lineType       WalletJournalLineType @map("line_type")
+  amountMinor    BigInt                @map("amount_minor")
+  currency       String                @default("USD")
+  pendingUntil   DateTime?             @map("pending_until") @db.Timestamptz(6)
+  releasedAt     DateTime?             @map("released_at") @db.Timestamptz(6)
+  sourceEventKey String?               @map("source_event_key")
+  description    String?
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id])
+  wallet PartnerWallet @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, sourceEventKey])
+  @@index([tenantId, walletId, createdAt])
+  @@map("wallet_journal_lines")
+}
+
+// G4 — Saved personal & scoped shared views
+model SavedView {
+  id          String              @id @default(uuid()) @db.Uuid
+  tenantId    String              @map("tenant_id") @db.Uuid
+  entityType  SavedViewEntityType @map("entity_type")
+  name        String
+  scope       SavedViewScope      @default(PERSONAL)
+  ownerUserId String              @map("owner_user_id") @db.Uuid
+  branchId    String?             @map("branch_id") @db.Uuid
+  filters     Json                @default("{}")
+  columns     String[]            @default([])
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, entityType, scope])
+  @@map("saved_views")
 }

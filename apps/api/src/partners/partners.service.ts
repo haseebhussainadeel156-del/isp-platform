@@ -1,0 +1,600 @@
+import { Injectable } from '@nestjs/common';
+import { z } from 'zod';
+import { writeAudit } from '@isp/audit';
+import { TENANT_SETTING_DEFAULTS } from '@isp/config';
+import type { Prisma } from '@isp/database';
+import {
+  validatePartnerParentTier,
+  validateWholeRateChain,
+  wouldCreatePartnerCycle,
+  type PartnerTier,
+  type RateChainLink,
+} from '@isp/domain';
+import type { AuthContext } from '../common/auth-context';
+import { Errors } from '../common/errors';
+import { isUniqueViolation } from '../common/prisma-errors';
+import { DatabaseService } from '../database/database.module';
+
+export const createPartnerSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{2,24}$/, 'Use 2-24 letters, digits, hyphen, or underscore.'),
+  tier: z.enum(['FRANCHISE', 'DEALER', 'SUB_DEALER']),
+  parentPartnerId: z.string().uuid().nullable().optional(),
+  branchId: z.string().uuid().nullable().optional(),
+  membershipId: z.string().uuid().nullable().optional(),
+  contactEmail: z.string().trim().email().nullable().optional().or(z.literal('')),
+  contactPhone: z.string().trim().max(40).nullable().optional(),
+  currency: z.string().trim().regex(/^[A-Z]{3}$/).default('USD'),
+});
+
+export const updatePartnerSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120).optional(),
+    status: z.enum(['ACTIVE', 'SUSPENDED', 'INACTIVE']).optional(),
+    contactEmail: z.string().trim().email().nullable().optional().or(z.literal('')),
+    contactPhone: z.string().trim().max(40).nullable().optional(),
+    /** Rejected for resellers: lineage is immutable to resellers (WS-PRO-001). */
+    parentPartnerId: z.string().uuid().nullable().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, 'Provide at least one field to update.');
+
+export const reassignParentSchema = z.object({
+  newParentPartnerId: z.string().uuid().nullable(),
+  reason: z.string().trim().min(3).max(400),
+});
+
+export const assignPartnerPackageSchema = z.object({
+  packageId: z.string().uuid(),
+  wholesaleMinor: z.coerce.bigint().min(0n),
+  resellerRetailMinor: z.coerce.bigint().min(0n).nullable().optional(),
+  currency: z.string().trim().regex(/^[A-Z]{3}$/).default('USD'),
+  effectiveFrom: z.string().datetime({ offset: true }).optional(),
+  effectiveTo: z.string().datetime({ offset: true }).nullable().optional(),
+  reason: z.string().trim().max(400).nullable().optional(),
+});
+
+function toPartnerDto(p: {
+  id: string;
+  parentPartnerId: string | null;
+  tier: string;
+  code: string;
+  name: string;
+  status: string;
+  branchId: string | null;
+  membershipId: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: p.id,
+    parentPartnerId: p.parentPartnerId,
+    tier: p.tier,
+    code: p.code,
+    name: p.name,
+    status: p.status,
+    branchId: p.branchId,
+    membershipId: p.membershipId,
+    contactEmail: p.contactEmail,
+    contactPhone: p.contactPhone,
+    createdAt: p.createdAt.toISOString(),
+    updatedAt: p.updatedAt.toISOString(),
+  };
+}
+
+@Injectable()
+export class PartnersService {
+  constructor(private readonly db: DatabaseService) {}
+
+  async list(auth: AuthContext) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partners = await tx.partner.findMany({
+        where: { tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        include: { wallet: { select: { id: true, currency: true, availableBalanceMinor: true, pendingBalanceMinor: true, heldBalanceMinor: true, iouBalanceMinor: true } } },
+        orderBy: [{ tier: 'asc' }, { name: 'asc' }],
+      });
+      return {
+        data: partners.map((p) => ({
+          ...toPartnerDto(p),
+          wallet: p.wallet
+            ? {
+                id: p.wallet.id,
+                currency: p.wallet.currency,
+                availableBalanceMinor: p.wallet.availableBalanceMinor.toString(),
+                pendingBalanceMinor: p.wallet.pendingBalanceMinor.toString(),
+                heldBalanceMinor: p.wallet.heldBalanceMinor.toString(),
+                iouBalanceMinor: p.wallet.iouBalanceMinor.toString(),
+              }
+            : null,
+        })),
+      };
+    });
+  }
+
+  async tree(auth: AuthContext) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const rows = await tx.partner.findMany({
+        where: { tenantId: auth.tenantId! },
+        orderBy: [{ tier: 'asc' }, { name: 'asc' }],
+      });
+      type Node = ReturnType<typeof toPartnerDto> & { children: Node[] };
+      const byId = new Map<string, Node>(rows.map((r) => [r.id, { ...toPartnerDto(r), children: [] }]));
+      const roots: Node[] = [];
+      for (const node of byId.values()) {
+        if (node.parentPartnerId && byId.has(node.parentPartnerId)) {
+          byId.get(node.parentPartnerId)!.children.push(node);
+        } else {
+          roots.push(node);
+        }
+      }
+      return { data: roots };
+    });
+  }
+
+  async getOne(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId! },
+        include: { wallet: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      return {
+        data: {
+          ...toPartnerDto(partner),
+          wallet: partner.wallet
+            ? {
+                id: partner.wallet.id,
+                currency: partner.wallet.currency,
+                availableBalanceMinor: partner.wallet.availableBalanceMinor.toString(),
+                pendingBalanceMinor: partner.wallet.pendingBalanceMinor.toString(),
+                heldBalanceMinor: partner.wallet.heldBalanceMinor.toString(),
+                iouBalanceMinor: partner.wallet.iouBalanceMinor.toString(),
+                iouCapMinor: partner.wallet.iouCapMinor.toString(),
+              }
+            : null,
+        },
+      };
+    });
+  }
+
+  async create(auth: AuthContext, input: z.infer<typeof createPartnerSchema>) {
+    try {
+      const created = await this.db.withTenant(auth.tenantId!, async (tx) => {
+        let parentTier: PartnerTier | null = null;
+        if (input.parentPartnerId) {
+          const parent = await tx.partner.findFirst({
+            where: { id: input.parentPartnerId, tenantId: auth.tenantId! },
+          });
+          if (!parent) {
+            throw Errors.badRequest('PARTNER_PARENT_NOT_FOUND', 'Parent partner does not exist in this workspace.');
+          }
+          parentTier = parent.tier as PartnerTier;
+        }
+
+        const tierCheck = validatePartnerParentTier(parentTier, input.tier);
+        if (!tierCheck.ok) {
+          throw Errors.conflict('INVALID_PARTNER_TIER', tierCheck.message);
+        }
+
+        const partner = await tx.partner.create({
+          data: {
+            tenantId: auth.tenantId!,
+            parentPartnerId: input.parentPartnerId ?? null,
+            tier: input.tier,
+            code: input.code.toUpperCase(),
+            name: input.name,
+            branchId: auth.branchId ?? input.branchId ?? null,
+            membershipId: input.membershipId ?? null,
+            contactEmail: input.contactEmail === '' ? null : (input.contactEmail ?? null),
+            contactPhone: input.contactPhone ?? null,
+            wallet: {
+              create: {
+                tenantId: auth.tenantId!,
+                currency: input.currency,
+              },
+            },
+          },
+          include: { wallet: true },
+        });
+
+        await writeAudit(tx, {
+          tenantId: auth.tenantId,
+          actorType: 'USER',
+          actorUserId: auth.userId,
+          actorMembershipId: auth.membershipId,
+          action: 'partner.created',
+          resourceType: 'partner',
+          resourceId: partner.id,
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          correlationId: auth.requestId,
+          metadata: {
+            code: partner.code,
+            tier: partner.tier,
+            parentPartnerId: partner.parentPartnerId,
+            walletId: partner.wallet?.id ?? null,
+          },
+        });
+        return partner;
+      });
+
+      return { data: toPartnerDto(created) };
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw Errors.conflict('PARTNER_CODE_TAKEN', 'A partner with this code already exists.');
+      }
+      throw error;
+    }
+  }
+
+  async update(auth: AuthContext, id: string, input: z.infer<typeof updatePartnerSchema>) {
+    if (input.parentPartnerId !== undefined) {
+      throw Errors.forbidden(
+        'LINEAGE_IMMUTABLE',
+        'Partner lineage cannot be edited directly. Use the admin downline-reassignment tool.',
+      );
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const before = await tx.partner.findFirst({ where: { id, tenantId: auth.tenantId! } });
+      if (!before) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      const updated = await tx.partner.update({
+        where: { id: before.id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.contactEmail !== undefined
+            ? { contactEmail: input.contactEmail === '' ? null : input.contactEmail }
+            : {}),
+          ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone } : {}),
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.updated',
+        resourceType: 'partner',
+        resourceId: updated.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { before: { name: before.name, status: before.status }, after: { name: updated.name, status: updated.status } },
+      });
+      return { data: toPartnerDto(updated) };
+    });
+  }
+
+  /** Admin downline-reassignment tool with whole-chain pricing validation gate (WS-PRO-001). */
+  async reassignParent(auth: AuthContext, id: string, input: z.infer<typeof reassignParentSchema>) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const allPartners = await tx.partner.findMany({ where: { tenantId: auth.tenantId! } });
+      const byId = new Map(allPartners.map((p) => [p.id, p]));
+      const target = byId.get(id);
+      if (!target) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const newParent = input.newParentPartnerId ? byId.get(input.newParentPartnerId) ?? null : null;
+      if (input.newParentPartnerId && !newParent) {
+        throw Errors.badRequest('PARTNER_PARENT_NOT_FOUND', 'New parent partner does not exist in this workspace.');
+      }
+
+      const parentMap = new Map(allPartners.map((p) => [p.id, p.parentPartnerId]));
+      if (wouldCreatePartnerCycle(parentMap, target.id, input.newParentPartnerId)) {
+        throw Errors.conflict('PARTNER_CYCLE_DETECTED', 'Cannot reassign a partner under itself or a descendant.');
+      }
+
+      const tierCheck = validatePartnerParentTier(
+        newParent ? (newParent.tier as PartnerTier) : null,
+        target.tier as PartnerTier,
+      );
+      if (!tierCheck.ok) {
+        throw Errors.conflict('INVALID_PARTNER_TIER', tierCheck.message);
+      }
+
+      // Pricing validation gate across every package assigned to target and its new ancestor chain
+      const targetAssignments = await tx.resellerPackageAssignment.findMany({
+        where: {
+          tenantId: auth.tenantId!,
+          resellerRef: target.id,
+          OR: [{ effectiveTo: null }, { effectiveTo: { gt: new Date() } }],
+        },
+        orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+      });
+      const latestByPkg = new Map<string, (typeof targetAssignments)[number]>();
+      for (const a of targetAssignments) {
+        if (!latestByPkg.has(a.packageId)) latestByPkg.set(a.packageId, a);
+      }
+
+      for (const [pkgId, targetAssign] of latestByPkg.entries()) {
+        await this.assertChainValidTx(
+          tx,
+          auth.tenantId!,
+          pkgId,
+          target.id,
+          targetAssign.wholesaleMinor,
+          input.newParentPartnerId,
+          new Date(),
+        );
+      }
+
+      const updated = await tx.partner.update({
+        where: { id: target.id },
+        data: { parentPartnerId: input.newParentPartnerId },
+      });
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.lineage_reassigned',
+        resourceType: 'partner',
+        resourceId: target.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: {
+          fromParentId: target.parentPartnerId,
+          toParentId: input.newParentPartnerId,
+          reason: input.reason,
+          packagesValidated: latestByPkg.size,
+        },
+      });
+      return { data: toPartnerDto(updated) };
+    });
+  }
+
+  // --- G2: Wallet Statement Shell (no money postings in Phase 2) ---
+
+  async getWalletStatement(auth: AuthContext, partnerId: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId! },
+        include: { wallet: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      if (!partner.wallet) throw Errors.notFound('WALLET_NOT_FOUND', 'Partner wallet shell not found.');
+
+      const lines = await tx.walletJournalLine.findMany({
+        where: { tenantId: auth.tenantId!, walletId: partner.wallet.id },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 100,
+      });
+
+      return {
+        data: {
+          wallet: {
+            id: partner.wallet.id,
+            partnerId: partner.id,
+            partnerName: partner.name,
+            currency: partner.wallet.currency,
+            availableBalanceMinor: partner.wallet.availableBalanceMinor.toString(),
+            pendingBalanceMinor: partner.wallet.pendingBalanceMinor.toString(),
+            heldBalanceMinor: partner.wallet.heldBalanceMinor.toString(),
+            iouBalanceMinor: partner.wallet.iouBalanceMinor.toString(),
+            iouCapMinor: partner.wallet.iouCapMinor.toString(),
+            phaseNote: 'Schema ready for Phase 3 ledger postings and C-17 2-hour pending margin holds.',
+          },
+          lines: lines.map((l) => ({
+            id: l.id,
+            entryGroupId: l.entryGroupId,
+            lineType: l.lineType,
+            amountMinor: l.amountMinor.toString(),
+            currency: l.currency,
+            pendingUntil: l.pendingUntil?.toISOString() ?? null,
+            releasedAt: l.releasedAt?.toISOString() ?? null,
+            description: l.description,
+            createdAt: l.createdAt.toISOString(),
+          })),
+        },
+      };
+    });
+  }
+
+  // --- G3: Package assignment with whole-chain WS-RATE-001 validation ---
+
+  async listAssignments(auth: AuthContext, partnerId: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({ where: { id: partnerId, tenantId: auth.tenantId! } });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const [rows, policySetting] = await Promise.all([
+        tx.resellerPackageAssignment.findMany({
+          where: { tenantId: auth.tenantId!, resellerRef: partner.id },
+          include: { package: { select: { id: true, code: true, name: true } } },
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+        }),
+        tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: 'partner.rate_grandfathering_policy' } },
+        }),
+      ]);
+      return {
+        data: {
+          grandfatheringPolicy:
+            policySetting?.value ?? TENANT_SETTING_DEFAULTS['partner.rate_grandfathering_policy'],
+          assignments: rows.map((r) => ({
+            id: r.id,
+            packageId: r.packageId,
+            packageCode: r.package.code,
+            packageName: r.package.name,
+            wholesaleMinor: r.wholesaleMinor.toString(),
+            resellerRetailMinor: r.resellerRetailMinor !== null ? r.resellerRetailMinor.toString() : null,
+            currency: r.currency,
+            effectiveFrom: r.effectiveFrom.toISOString(),
+            effectiveTo: r.effectiveTo?.toISOString() ?? null,
+            reason: r.reason,
+            createdAt: r.createdAt.toISOString(),
+          })),
+        },
+      };
+    });
+  }
+
+  async assignPackage(auth: AuthContext, partnerId: string, input: z.infer<typeof assignPartnerPackageSchema>) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({ where: { id: partnerId, tenantId: auth.tenantId! } });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      if (
+        input.resellerRetailMinor !== null &&
+        input.resellerRetailMinor !== undefined &&
+        input.resellerRetailMinor < input.wholesaleMinor
+      ) {
+        throw Errors.conflict(
+          'RETAIL_BELOW_WHOLESALE',
+          `Reseller retail (${input.resellerRetailMinor}) cannot be below wholesale (${input.wholesaleMinor}).`,
+        );
+      }
+
+      const effectiveFrom = input.effectiveFrom ? new Date(input.effectiveFrom) : new Date();
+      const effectiveTo = input.effectiveTo ? new Date(input.effectiveTo) : null;
+      if (effectiveTo && effectiveTo <= effectiveFrom) {
+        throw Errors.validation('effectiveTo must be later than effectiveFrom.');
+      }
+
+      await this.assertChainValidTx(
+        tx,
+        auth.tenantId!,
+        input.packageId,
+        partner.id,
+        input.wholesaleMinor,
+        partner.parentPartnerId,
+        effectiveFrom,
+      );
+
+      const created = await tx.resellerPackageAssignment.create({
+        data: {
+          tenantId: auth.tenantId!,
+          resellerRef: partner.id,
+          packageId: input.packageId,
+          wholesaleMinor: input.wholesaleMinor,
+          resellerRetailMinor: input.resellerRetailMinor ?? null,
+          currency: input.currency,
+          effectiveFrom,
+          effectiveTo,
+          reason: input.reason ?? null,
+          createdByUserId: auth.userId,
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.package_assigned',
+        resourceType: 'reseller_package_assignment',
+        resourceId: created.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: {
+          partnerId: partner.id,
+          tier: partner.tier,
+          packageId: input.packageId,
+          wholesaleMinor: created.wholesaleMinor.toString(),
+          resellerRetailMinor: created.resellerRetailMinor?.toString() ?? null,
+        },
+      });
+      return {
+        data: {
+          id: created.id,
+          partnerId: partner.id,
+          packageId: created.packageId,
+          wholesaleMinor: created.wholesaleMinor.toString(),
+          resellerRetailMinor: created.resellerRetailMinor !== null ? created.resellerRetailMinor.toString() : null,
+          currency: created.currency,
+          effectiveFrom: created.effectiveFrom.toISOString(),
+          effectiveTo: created.effectiveTo?.toISOString() ?? null,
+          reason: created.reason,
+          createdAt: created.createdAt.toISOString(),
+        },
+      };
+    });
+  }
+
+  private async assertChainValidTx(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    packageId: string,
+    targetPartnerId: string,
+    targetWholesaleMinor: bigint,
+    overrideParentId: string | null,
+    asOf: Date,
+  ) {
+    const pkg = await tx.package.findFirst({
+      where: { id: packageId, tenantId },
+      include: { versions: { orderBy: { versionNumber: 'desc' } } },
+    });
+    if (!pkg) throw Errors.notFound('PACKAGE_NOT_FOUND', 'Package not found.');
+    const activeVersion = pkg.versions.find((v) => v.id === pkg.publishedVersionId) ?? pkg.versions[0];
+    const baseCostMinor = activeVersion?.baseCostMinor ?? 0n;
+
+    const allPartners = await tx.partner.findMany({ where: { tenantId } });
+    const byId = new Map(allPartners.map((p) => [p.id, p]));
+    const target = byId.get(targetPartnerId);
+    if (!target) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+    const activeAssignments = await tx.resellerPackageAssignment.findMany({
+      where: {
+        tenantId,
+        packageId,
+        effectiveFrom: { lte: asOf },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }],
+      },
+      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+    });
+    const rateByPartner = new Map<string, bigint>();
+    for (const a of activeAssignments) {
+      if (!rateByPartner.has(a.resellerRef)) rateByPartner.set(a.resellerRef, a.wholesaleMinor);
+    }
+
+    // Build root -> ... -> parent -> target chain
+    const ancestors: RateChainLink[] = [];
+    let cursorId: string | null = overrideParentId;
+    const seen = new Set<string>();
+    while (cursorId && !seen.has(cursorId)) {
+      seen.add(cursorId);
+      const anc = byId.get(cursorId);
+      if (!anc) break;
+      const ancRate = rateByPartner.get(anc.id);
+      if (ancRate !== undefined) {
+        ancestors.unshift({
+          partnerId: anc.id,
+          partnerName: anc.name,
+          tier: anc.tier as PartnerTier,
+          wholesaleMinor: ancRate,
+        });
+      }
+      cursorId = anc.parentPartnerId;
+    }
+
+    const chain: RateChainLink[] = [
+      ...ancestors,
+      {
+        partnerId: target.id,
+        partnerName: target.name,
+        tier: target.tier as PartnerTier,
+        wholesaleMinor: targetWholesaleMinor,
+      },
+    ];
+
+    // Check direct children that already have an active assignment for this package
+    const directChildren: RateChainLink[] = allPartners
+      .filter((p) => p.parentPartnerId === target.id && rateByPartner.has(p.id))
+      .map((c) => ({
+        partnerId: c.id,
+        partnerName: c.name,
+        tier: c.tier as PartnerTier,
+        wholesaleMinor: rateByPartner.get(c.id)!,
+      }));
+
+    const check = validateWholeRateChain(baseCostMinor, chain, directChildren);
+    if (!check.ok) {
+      throw Errors.conflict('RATE_CHAIN_VIOLATION', check.message);
+    }
+  }
+}

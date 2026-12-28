@@ -16,6 +16,7 @@ export const TENANT_SETTING_SCHEMAS = {
   'billing.currency_decimals': z.number().int().min(0).max(4),
   'billing.enforce_price_step': z.boolean(),
   'billing.price_step': z.number().int().min(1).max(10000),
+  'partner.rate_grandfathering_policy': z.enum(['GRANDFATHER_UNTIL_MIGRATION', 'NEXT_RENEWAL']),
 } as const;
 
 export type TenantSettingKey = keyof typeof TENANT_SETTING_SCHEMAS;
@@ -28,6 +29,7 @@ export const TENANT_SETTING_DEFAULTS: { [K in TenantSettingKey]: z.infer<(typeof
   'billing.currency_decimals': 2,
   'billing.enforce_price_step': false,
   'billing.price_step': 1,
+  'partner.rate_grandfathering_policy': 'GRANDFATHER_UNTIL_MIGRATION',
 };
 
 export const BRANCH_SETTING_SCHEMAS = {

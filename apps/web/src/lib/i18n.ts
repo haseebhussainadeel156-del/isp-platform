@@ -8,6 +8,15 @@ export const en = {
     dashboard: 'Dashboard',
     platform: 'Platform',
     branches: 'Branches',
+    areas: 'Areas',
+    packages: 'Packages',
+    policies: 'RADIUS Policies',
+    pricing: 'Pricing',
+    subscribers: 'Subscribers',
+    bulkJobs: 'Bulk Ops',
+    imports: 'Import / Export',
+    partners: 'Partners',
+    search: 'Search',
     staff: 'Staff',
     roles: 'Roles & Permissions',
     settings: 'Settings',
@@ -63,6 +72,41 @@ export const en = {
   },
   audit: {
     title: 'Audit Trail',
+  },
+  areas: {
+    title: 'Areas & Geography',
+    createArea: 'New area',
+    treeTab: 'Area Tree',
+    groupsTab: 'Area Groups',
+    scopesTab: 'Staff Area Scopes',
+  },
+  packages: {
+    title: 'Service Packages',
+    createPackage: 'New package',
+  },
+  policies: {
+    title: 'RADIUS Policies & Allocations',
+    createPolicy: 'New policy',
+  },
+  pricing: {
+    title: 'Pricing & Proration',
+  },
+  subscribers: {
+    title: 'Subscribers',
+    createSubscriber: 'New subscriber',
+  },
+  bulkJobs: {
+    title: 'Bulk Operations',
+  },
+  imports: {
+    title: 'Import & Export',
+  },
+  partners: {
+    title: 'Partners & Wholesale Rates',
+    createPartner: 'New partner',
+  },
+  search: {
+    title: 'Global Search',
   },
 } as const;
 
