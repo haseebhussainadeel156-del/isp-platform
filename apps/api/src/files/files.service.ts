@@ -119,21 +119,7 @@ export class FilesService {
     const file = await this.db.withTenant(auth.tenantId!, async (tx) => {
       const record = await tx.fileObject.findFirst({ where: { id } });
       if (!record || record.status !== 'READY') {
-        await writeAudit(tx, {
-          tenantId: auth.tenantId,
-          actorType: 'USER',
-          actorUserId: auth.userId,
-          actorMembershipId: auth.membershipId,
-          action: 'file.download_denied',
-          resourceType: 'file',
-          resourceId: id,
-          outcome: 'DENIED',
-          ip: auth.ip,
-          userAgent: auth.userAgent,
-          correlationId: auth.requestId,
-          metadata: { reason: !record ? 'not_found_or_foreign_tenant' : `status_${record.status.toLowerCase()}` },
-        });
-        throw Errors.notFound('FILE_NOT_FOUND', 'File not found.');
+        return { missing: true as const, status: record?.status ?? null };
       }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
@@ -148,15 +134,35 @@ export class FilesService {
         correlationId: auth.requestId,
         metadata: { filename: record.filename },
       });
-      return record;
+      return { missing: false as const, record };
     });
+
+    if (file.missing) {
+      // Write denied audit OUTSIDE the throwing transaction so PostgreSQL commits it.
+      await writeAudit(this.db.admin, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'file.download_denied',
+        resourceType: 'file',
+        resourceId: id,
+        outcome: 'DENIED',
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { reason: !file.status ? 'not_found_or_foreign_tenant' : `status_${file.status.toLowerCase()}` },
+      });
+      throw Errors.notFound('FILE_NOT_FOUND', 'File not found.');
+    }
+
     let buffer: Buffer;
     try {
-      buffer = await this.storage.read(file.storageKey);
+      buffer = await this.storage.read(file.record.storageKey);
     } catch {
       throw Errors.notFound('FILE_CONTENT_MISSING', 'The stored file could not be found.');
     }
-    return { record: file, buffer };
+    return { record: file.record, buffer };
   }
 
   private toDto(r: {

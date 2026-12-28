@@ -8,9 +8,17 @@ import { generateTotp, hashPassword, signSessionToken } from '@isp/auth';
 import { getEnv } from '@isp/config';
 import { PrismaClient } from '@isp/database';
 import { seedDatabase } from '../../../packages/database/src/seed-core';
-import { AppModule } from '../dist/app.module';
-import { configureApp } from '../dist/app.setup';
-import { LoginRateLimiter } from '../dist/auth/login-rate-limiter.service';
+import { createRequire } from 'node:module';
+import type { AppModule } from '../dist/app.module';
+import type { configureApp } from '../dist/app.setup';
+import type { LoginRateLimiter as LoginRateLimiterType } from '../dist/auth/login-rate-limiter.service';
+
+const reqCjs = createRequire(__filename);
+const { LoginRateLimiter } = reqCjs('../dist/auth/login-rate-limiter.service') as {
+  LoginRateLimiter: new (...args: unknown[]) => LoginRateLimiterType;
+};
+const { AppModule: CjsAppModule } = reqCjs('../dist/app.module') as { AppModule: typeof AppModule };
+const { configureApp: cjsConfigureApp } = reqCjs('../dist/app.setup') as { configureApp: typeof configureApp };
 
 const runDbTests = process.env.RUN_DB_TESTS === 'true';
 const describeDb = runDbTests ? describe : describe.skip;
@@ -31,7 +39,7 @@ function tokenFromInviteUrl(inviteUrl: string): string {
 describeDb('Stage B — Identity, RBAC (C-21), Tenancy & Staff (real PostgreSQL)', () => {
   let app: INestApplication;
   let admin: PrismaClient;
-  let limiter: LoginRateLimiter;
+  let limiter: LoginRateLimiterType;
 
   const runId = randomUUID().slice(0, 8);
   const poEmail = `po-${runId}@platform.test`;
@@ -60,9 +68,9 @@ describeDb('Stage B — Identity, RBAC (C-21), Tenancy & Staff (real PostgreSQL)
       },
     });
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [CjsAppModule] }).compile();
     app = moduleRef.createNestApplication();
-    configureApp(app);
+    cjsConfigureApp(app);
     await app.init();
     limiter = app.get(LoginRateLimiter);
   });
