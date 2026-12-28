@@ -9,8 +9,8 @@ import { getEnv } from '@isp/config';
 import { PrismaClient } from '@isp/database';
 import { seedDatabase } from '../../../packages/database/src/seed-core';
 import { runSchedulerTick } from '../../scheduler/src/scheduler';
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/app.setup';
+import { AppModule } from '../dist/app.module';
+import { configureApp } from '../dist/app.setup';
 
 const runDbTests = process.env.RUN_DB_TESTS === 'true';
 const describeDb = runDbTests ? describe : describe.skip;

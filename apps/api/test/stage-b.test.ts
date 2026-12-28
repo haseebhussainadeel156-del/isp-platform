@@ -8,9 +8,9 @@ import { generateTotp, hashPassword, signSessionToken } from '@isp/auth';
 import { getEnv } from '@isp/config';
 import { PrismaClient } from '@isp/database';
 import { seedDatabase } from '../../../packages/database/src/seed-core';
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/app.setup';
-import { LoginRateLimiter } from '../src/auth/login-rate-limiter.service';
+import { AppModule } from '../dist/app.module';
+import { configureApp } from '../dist/app.setup';
+import { LoginRateLimiter } from '../dist/auth/login-rate-limiter.service';
 
 const runDbTests = process.env.RUN_DB_TESTS === 'true';
 const describeDb = runDbTests ? describe : describe.skip;

@@ -26,24 +26,24 @@ if [[ -f .env.test ]]; then
 fi
 
 if [[ "$NO_INSTALL" == "false" ]]; then
-  echo "==> [1/7] npm ci"
+  echo "==> [1/8] npm ci"
   npm ci
 fi
 
-echo "==> [2/7] Format check"
+echo "==> [2/8] Format check"
 npm run format:check
 
-echo "==> [3/7] Lint"
+echo "==> [3/8] Lint"
 npm run lint
 
-echo "==> [4/7] Typecheck & build"
+echo "==> [4/8] Typecheck & build"
 npm run typecheck
 
-echo "==> [5/7] Migrations (run twice to verify idempotency)"
+echo "==> [5/8] Migrations (run twice to verify idempotency)"
 DATABASE_URL="$ADMIN_DATABASE_URL" npm run db:migrate
 DATABASE_URL="$ADMIN_DATABASE_URL" npm run db:migrate
 
-echo "==> [6/7] Seed (run twice to verify idempotency)"
+echo "==> [6/8] Seed (run twice to verify idempotency)"
 npm run db:seed
 npm run db:seed
 
@@ -55,4 +55,4 @@ npm run openapi
 npm run api-client:generate
 
 echo ""
-echo "All Stage A–C Linux checks PASSED."
+echo "All Phase 1 Linux checks PASSED."
