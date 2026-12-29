@@ -65,6 +65,9 @@ set +a
 npm run db:generate
 DATABASE_URL="$ADMIN_DATABASE_URL" npm run db:migrate
 
+echo "==> Building workspace packages before seeding"
+npm run build
+
 echo "==> Seeding global reference data and dev Platform Owner"
 npm run db:seed
 

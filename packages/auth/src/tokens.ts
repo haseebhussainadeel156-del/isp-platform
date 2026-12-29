@@ -17,7 +17,12 @@ export interface SessionTokenPayload {
   bid: string | null; // branch scope (null = all branches of the tenant)
   po: boolean; // platform owner
   sw?: boolean; // true when Platform Owner switched into a specific tenant context (audited)
-  perms: string[]; // effective permissions snapshot at login
+  /**
+   * Optional legacy snapshot. Modern session tokens omit `perms` to stay well
+   * below the 4 KB browser cookie limit; AuthGuard reads the frozen snapshot
+   * from `sessions.permissions` in PostgreSQL instead (C-21 still enforced).
+   */
+  perms?: string[];
 }
 
 export function signSessionToken(payload: SessionTokenPayload, secret: string, ttlSeconds: number): string {
@@ -36,7 +41,9 @@ export function verifySessionToken(token: string, secret: string): SessionTokenP
     const p = decoded as Record<string, unknown>;
     if (typeof p.sub !== 'string' || typeof p.sid !== 'string') return null;
     if (typeof p.po !== 'boolean') return null;
-    if (!Array.isArray(p.perms) || p.perms.some((x) => typeof x !== 'string')) return null;
+    if (p.perms !== undefined && (!Array.isArray(p.perms) || p.perms.some((x) => typeof x !== 'string'))) {
+      return null;
+    }
     return {
       sub: p.sub,
       sid: p.sid,
@@ -45,7 +52,7 @@ export function verifySessionToken(token: string, secret: string): SessionTokenP
       bid: typeof p.bid === 'string' ? p.bid : null,
       po: p.po,
       sw: p.sw === true,
-      perms: p.perms as string[],
+      ...(Array.isArray(p.perms) ? { perms: p.perms as string[] } : {}),
     };
   } catch {
     return null;

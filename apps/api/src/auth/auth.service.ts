@@ -241,7 +241,6 @@ export class AuthService {
         mid: membershipId,
         bid: branchId,
         po: isPlatformSession,
-        perms: permissions,
       },
       env.JWT_SECRET,
       ttlSeconds,
