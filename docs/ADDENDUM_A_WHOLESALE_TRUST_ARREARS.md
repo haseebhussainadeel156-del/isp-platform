@@ -56,9 +56,43 @@ planned → notified (Day −N) → converted_to_invoice (paid renewal | trust a
 
 **WS-TRUST-004 (P1):** Unlimited consecutive trust activations are permitted at reseller discretion (ISP bears no risk — wholesale is prepaid per activation). Stacking arrears supported: multiple open arrears invoices per subscriber, tracked independently, with aging buckets 0–30/31–60/61–90/90+.
 
-**WS-TRUST-005 (P1):** Reseller-selected payment allocation (no forced FIFO): a payment MUST be tagged to ≥1 invoice; allocations are reseller-chosen and immutable once saved; surplus auto-routes to customer account credit (a liability). Constraint: Σ allocations ≤ payment amount and ≤ invoice outstanding.
+**WS-TRUST-005 (P1):** Reseller-selected payment allocation (no forced FIFO): a payment MUST be tagged to ≥1 invoice; allocations are reseller-chosen and immutable once saved; surplus auto-routes to customer account credit (a liability). Constraint: Σ allocations ≤ payment amount and ≤ invoice outstanding. Explicit allocation options (adopted from supplied plan, corrected): clear oldest first, clear a specific invoice, spread across several, **or fund a NEW activation with the collected cash while older arrears remain pending** (payment tagged to the new activation's invoice). A dedicated "Collect arrears" quick action on the subscriber profile pre-filters open arrears and pre-tags the payment flow; the receipt itemizes which periods were settled, amount per invoice, and remaining arrears balance.
 
 **WS-TRUST-006 (P1):** Arrears dashboards scoped: reseller sees own+descendant arrears detail; upstream sees aggregates; cross-partner visibility denied (RLS-enforced).
+
+## 3b. Arrears Management Lifecycle (decision C-23)
+
+**WS-ARR-001 (P1):** Arrears lifecycle: `open → partially_collected → settled` **or** `open/partially_collected → written_off → recovered`. Every hop is a document + journal line — nothing is ever deleted; the written-off invoice remains in history with its reason.
+
+**WS-ARR-002 (P1):** Write-off is a **reseller-only decision** (all arrears risk is the reseller's by design — WS-TRUST-004). Accounting treatment: reclassification, not deletion — Dr Bad-debt expense / Cr Accounts receivable, mandatory reason, fully audited. Wallets are untouched.
+
+**WS-ARR-003 (P1):** Recovery after write-off: when a customer pays a written-off debt, a recovery document posts Dr Cash / Cr **Bad-debt recovery income**, linked to the original written-off invoice. The original write-off stays in history; profit reports stay honest (C-15). Wallets remain untouched (zero wholesale impact — the debt was already wholesale-settled).
+
+**WS-ARR-004 (P1):** Aging-driven customer reminders: the dunning engine (§12.7 / I6) fires automated reminders at the 30/60/90-day buckets for open arrears. Reminders are communication only — service actions remain 100% reseller discretion (arrears never auto-suspend, never auto-block reactivation).
+
+**WS-ARR-005 (P2):** Re-registration defaulter indicator: when a new-registration attempt matches a known phone/identity with uncollected history, the attempting reseller sees a neutral indicator ("has uncollected history") — never a block, never a shared blacklist, and detail visibility follows existing partner scope (WS-TRUST-006). Minimal privacy surface: indicator + which partner holds it, only to scope-authorized viewers.
+
+**WS-ARR-006 (P2):** Optional per-tenant arrears threshold: when a trust activation would push a customer's total open arrears above the tenant-configured threshold, the UI shows a **warning** before confirm. Never a block — reseller discretion is unchanged (rejects supplied auto-blocking; preserves WS-TRUST-004).
+
+**Acceptance additions:** WS-T13: write-off → journal shows bad-debt expense; original invoice visible as written_off with reason. WS-T14: recovery payment → recovery income line, wallet unchanged, both documents linked. WS-T15: re-registration with matching phone/ID shows indicator to scoped reseller only; unscoped users see nothing.
+
+## 3c. Staff-Collected Payments & Cash Handover (decision C-24)
+
+**WS-CASH-001 (P1):** Every payment records its collector (actor stamp: "collected by [staff]"). Staff-recorded payments mark the invoice **paid immediately** (C-15 — income counts at recording), issue the receipt, and post the journal. Custody is an operational matter and never delays or changes financial state.
+
+**WS-CASH-002 (P1):** Custody tracking applies to **cash payments recorded by staff** only (bank-transfer entries settle directly to the bank). Each such payment creates a custody entry: amount, staff member, timestamp, invoices covered — state `pending_handover`.
+
+**WS-CASH-003 (P1):** Handover confirmation: the parent reseller (or an above-scope user with the permission) counts the cash and confirms — full or partial amounts allowed. Confirmation changes **only** the custody record (`handed_over`); no journal, no invoice state, no wallet movement. Staff CANNOT confirm their own handover (separation of duties).
+
+**WS-CASH-004 (P2):** Discrepancies: handed-over ≠ recorded → reseller records the difference with a reason; the item stays visible as an open discrepancy. No automatic penalties; the platform tracks, the reseller manages their people.
+
+**WS-CASH-005 (P2):** Reports: per-staff collected-vs-handed-over, pending-handover aging (today / 1–3 days / 4+ days), daily cash summary per reseller/branch.
+
+**WS-CASH-006 (P1):** Loss ownership: any shortfall between recorded and handed-over cash is **the reseller's risk** (each tier owns its people — consistent with WS-TRUST-004). Customer invoices remain paid regardless; ISP/platform books are unaffected.
+
+**WS-CASH-007 (P2):** Payment corrections/reversals propagate to custody: a reversed staff payment adjusts or negates its custody entry automatically (no orphaned handover items).
+
+**Acceptance addition:** WS-T16: staff records 3 cash payments → 3 pending-handover items; reseller confirms 2 in full + 1 partial → discrepancy item appears for the remainder; journals and invoice states identical throughout; staff cannot self-confirm.
 
 ## 4. Wallet and Ledger Journal Mapping (Corrected)
 

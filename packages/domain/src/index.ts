@@ -14,3 +14,5 @@ export * from './pricing';
 export * from './subscriber-lifecycle';
 export * from './csv';
 export * from './partner-hierarchy';
+export * from './tax';
+export * from './ledger';

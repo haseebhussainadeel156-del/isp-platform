@@ -103,6 +103,8 @@ const TENANT: PermissionDef[] = [
     ['billing.tax.manage', 'Manage tax settings'],
     ['billing.fee.read', 'View fee rules'],
     ['billing.fee.manage', 'Manage fee rules'],
+    ['billing.writeoff.approve', 'Approve bad-debt write-offs'],
+    ['billing.handover.confirm', 'Confirm staff cash handovers'],
   ]),
   ...defs('finance', [
     ['finance.account.read', 'View chart of accounts'],
@@ -111,6 +113,7 @@ const TENANT: PermissionDef[] = [
     ['finance.journal.post', 'Post journals'],
     ['finance.journal.reverse', 'Reverse journals'],
     ['finance.period.close', 'Close fiscal periods'],
+    ['finance.period.reopen', 'Reopen closed fiscal periods'],
     ['finance.expense.read', 'View expenses'],
     ['finance.expense.manage', 'Manage expenses'],
     ['finance.report.read', 'View financial reports'],

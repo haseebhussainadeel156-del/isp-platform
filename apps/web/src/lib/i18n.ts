@@ -16,6 +16,9 @@ export const en = {
     bulkJobs: 'Bulk Ops',
     imports: 'Import / Export',
     partners: 'Partners',
+    billing: 'Billing',
+    payments: 'Payments',
+    ledger: 'Ledger',
     search: 'Search',
     staff: 'Staff',
     roles: 'Roles & Permissions',
@@ -107,6 +110,15 @@ export const en = {
   },
   search: {
     title: 'Global Search',
+  },
+  billing: {
+    title: 'Billing & Invoices',
+  },
+  payments: {
+    title: 'Payments & Cash Handover',
+  },
+  ledger: {
+    title: 'Ledger & Financial Reports',
   },
 } as const;
 

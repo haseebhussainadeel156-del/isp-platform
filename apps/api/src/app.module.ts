@@ -38,6 +38,12 @@ import { PartnersController } from './partners/partners.controller';
 import { PartnersService } from './partners/partners.service';
 import { SearchController } from './search/search.controller';
 import { SearchService } from './search/search.service';
+import { LedgerController } from './ledger/ledger.controller';
+import { LedgerService } from './ledger/ledger.service';
+import { BillingController } from './billing/billing.controller';
+import { BillingService } from './billing/billing.service';
+import { PaymentsController } from './payments/payments.controller';
+import { PaymentsService } from './payments/payments.service';
 
 @Module({
   imports: [DatabaseModule],
@@ -61,6 +67,9 @@ import { SearchService } from './search/search.service';
     ImportsController,
     PartnersController,
     SearchController,
+    LedgerController,
+    BillingController,
+    PaymentsController,
   ],
   providers: [
     RbacService,
@@ -80,6 +89,9 @@ import { SearchService } from './search/search.service';
     ImportsService,
     PartnersService,
     SearchService,
+    LedgerService,
+    BillingService,
+    PaymentsService,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
 })

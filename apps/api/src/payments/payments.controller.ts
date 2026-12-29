@@ -1,0 +1,112 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
+import type { AuthContext } from '../common/auth-context';
+import { CurrentAuth, RequirePermission } from '../common/decorators';
+import { parseWith } from '../common/zod';
+import {
+  PaymentsService,
+  confirmHandoverSchema,
+  recordPaymentSchema,
+  trustActivateSchema,
+  walletAmountSchema,
+  walletTransferSchema,
+} from './payments.service';
+
+@ApiTags('Payments, Wallets, Trust & Cash Handover')
+@ApiCookieAuth('isp_session')
+@Controller()
+export class PaymentsController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Get('payments')
+  @RequirePermission('billing.payment.read')
+  listPayments(@CurrentAuth() auth: AuthContext) {
+    return this.payments.listPayments(auth);
+  }
+
+  @Post('payments')
+  @RequirePermission('billing.payment.create')
+  recordPayment(@CurrentAuth() auth: AuthContext, @Body() body: unknown) {
+    return this.payments.recordPayment(auth, parseWith(recordPaymentSchema, body));
+  }
+
+  @Get('payments/handovers')
+  @RequirePermission('billing.payment.read')
+  listHandovers(@CurrentAuth() auth: AuthContext) {
+    return this.payments.listHandovers(auth);
+  }
+
+  @Post('payments/handovers/:id/confirm')
+  @HttpCode(200)
+  @RequirePermission('billing.handover.confirm')
+  confirmHandover(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.confirmHandover(auth, id, parseWith(confirmHandoverSchema, body));
+  }
+
+  @Post('wallets/:partnerId/deposit')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.topup')
+  deposit(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.depositWallet(auth, partnerId, parseWith(walletAmountSchema, body));
+  }
+
+  @Post('wallets/:partnerId/admin-credit')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.adjust')
+  adminCredit(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.adminCreditWallet(auth, partnerId, parseWith(walletAmountSchema, body));
+  }
+
+  @Post('wallets/:partnerId/transfer')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.adjust')
+  transfer(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.transferWallet(auth, partnerId, parseWith(walletTransferSchema, body));
+  }
+
+  @Post('wallets/:partnerId/withdraw')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.withdraw')
+  withdraw(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.withdrawWallet(auth, partnerId, parseWith(walletAmountSchema, body));
+  }
+
+  @Post('trust/activate')
+  @HttpCode(200)
+  @RequirePermission('subscriber.service.activate')
+  trustActivate(@CurrentAuth() auth: AuthContext, @Body() body: unknown) {
+    return this.payments.trustActivate(auth, parseWith(trustActivateSchema, body));
+  }
+
+  @Post('trust/reverse/:journalId')
+  @HttpCode(200)
+  @RequirePermission('finance.journal.reverse')
+  reverseActivation(
+    @CurrentAuth() auth: AuthContext,
+    @Param('journalId', new ParseUUIDPipe()) journalId: string,
+    @Body() body: unknown,
+  ) {
+    const reason = String((body as { reason?: string })?.reason ?? 'Admin reversal');
+    return this.payments.reverseActivation(auth, journalId, reason);
+  }
+}

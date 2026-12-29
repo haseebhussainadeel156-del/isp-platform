@@ -92,6 +92,25 @@ model Tenant {
   partnerWallets             PartnerWallet[]
   walletJournalLines         WalletJournalLine[]
   savedViews                 SavedView[]
+  glAccounts                 GlAccount[]
+  fiscalPeriods              FiscalPeriod[]
+  journalEntries             JournalEntry[]
+  journalLines               JournalLine[]
+  taxConfigs                 TaxConfig[]
+  subscriptions              Subscription[]
+  renewalNotices             RenewalNotice[]
+  billingRuns                BillingRun[]
+  billingRunItems            BillingRunItem[]
+  invoiceSequences           InvoiceSequence[]
+  invoices                   Invoice[]
+  invoiceLines               InvoiceLine[]
+  dunningEvents              DunningEvent[]
+  payments                   Payment[]
+  paymentAllocations         PaymentAllocation[]
+  customerCreditLines        CustomerCreditLine[]
+  paymentIntents             PaymentIntent[]
+  staffCashCustodies         StaffCashCustody[]
+  reconciliationExceptions   ReconciliationException[]
 
   @@map("tenants")
 }
@@ -1295,4 +1314,517 @@ model SavedView {
 
   @@index([tenantId, entityType, scope])
   @@map("saved_views")
+}
+
+// ===========================================================================
+// Phase 3 — Billing & Financial Core (Stages H, I, J, K)
+// ===========================================================================
+
+enum GlAccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+  CONTRA
+}
+
+enum FiscalPeriodStatus {
+  OPEN
+  SOFT_CLOSE
+  HARD_CLOSE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  GRACE
+  SUSPENDED
+  EXPIRED
+  CANCELLED
+}
+
+enum RenewalNoticeStatus {
+  PLANNED
+  NOTIFIED
+  CONVERTED
+  VOIDED
+}
+
+enum BillingRunStatus {
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum InvoiceDocType {
+  INVOICE
+  CREDIT_NOTE
+}
+
+enum InvoiceArising {
+  PAID_RENEWAL
+  TRUST_ACTIVATION
+  MANUAL
+  ADJUSTMENT
+  RECOVERY
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+  WRITTEN_OFF
+  CREDITED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_MANUAL
+  CREDIT_APPLY
+  RECOVERY
+}
+
+enum PaymentStatus {
+  SUCCEEDED
+  REVERSED
+  REFUNDED
+}
+
+enum CashCustodyStatus {
+  PENDING_HANDOVER
+  CONFIRMED
+  PARTIAL
+  DISCREPANCY
+  REVERSED
+}
+
+enum ReconciliationStatus {
+  OPEN
+  RESOLVED
+}
+
+// Stage H — Ledger, Chart of Accounts, Fiscal Periods
+model GlAccount {
+  id          String        @id @default(uuid()) @db.Uuid
+  tenantId    String        @map("tenant_id") @db.Uuid
+  code        String
+  name        String
+  accountType GlAccountType @map("account_type")
+  currency    String        @default("USD")
+  isSystem    Boolean       @default(true) @map("is_system")
+  active      Boolean       @default(true)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id])
+  journalLines JournalLine[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("gl_accounts")
+}
+
+model FiscalPeriod {
+  id             String             @id @default(uuid()) @db.Uuid
+  tenantId       String             @map("tenant_id") @db.Uuid
+  code           String
+  startDate      DateTime           @map("start_date") @db.Date
+  endDate        DateTime           @map("end_date") @db.Date
+  status         FiscalPeriodStatus @default(OPEN)
+  closedAt       DateTime?          @map("closed_at") @db.Timestamptz(6)
+  closedByUserId String?            @map("closed_by_user_id") @db.Uuid
+  reopenedReason String?            @map("reopened_reason")
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id])
+  journalEntries JournalEntry[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, startDate, endDate])
+  @@map("fiscal_periods")
+}
+
+model JournalEntry {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  entryNumber     String   @map("entry_number")
+  postingDate     DateTime @map("posting_date") @db.Date
+  fiscalPeriodId  String   @map("fiscal_period_id") @db.Uuid
+  sourceType      String   @map("source_type")
+  sourceId        String?  @map("source_id")
+  postingKey      String   @map("posting_key")
+  legalEntityCode String   @default("ISP") @map("legal_entity_code")
+  currency        String   @default("USD")
+  description     String
+  reversalOfId    String?  @map("reversal_of_id") @db.Uuid
+  reversedById    String?  @map("reversed_by_id") @db.Uuid
+  createdByUserId String?  @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id])
+  fiscalPeriod FiscalPeriod  @relation(fields: [fiscalPeriodId], references: [id], onDelete: Restrict)
+  lines        JournalLine[]
+
+  @@unique([tenantId, postingKey])
+  @@unique([tenantId, entryNumber])
+  @@index([tenantId, postingDate])
+  @@index([tenantId, sourceType, sourceId])
+  @@map("journal_entries")
+}
+
+model JournalLine {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  journalEntryId String   @map("journal_entry_id") @db.Uuid
+  accountId      String   @map("account_id") @db.Uuid
+  debitMinor     BigInt   @default(0) @map("debit_minor")
+  creditMinor    BigInt   @default(0) @map("credit_minor")
+  currency       String   @default("USD")
+  partnerId      String?  @map("partner_id") @db.Uuid
+  subscriberId   String?  @map("subscriber_id") @db.Uuid
+  invoiceId      String?  @map("invoice_id") @db.Uuid
+  memo           String?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id])
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  account      GlAccount    @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, accountId])
+  @@index([tenantId, partnerId])
+  @@index([tenantId, subscriberId])
+  @@index([tenantId, invoiceId])
+  @@map("journal_lines")
+}
+
+// Stage I — Tax Config, Subscriptions, Renewal Notices, Billing Runs, Invoices, Dunning
+model TaxConfig {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @unique @map("tenant_id") @db.Uuid
+  registrationNumber String?  @map("registration_number")
+  compound           Boolean  @default(false)
+  components         Json     @default("[]")
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@map("tax_configs")
+}
+
+model Subscription {
+  id                 String             @id @default(uuid()) @db.Uuid
+  tenantId           String             @map("tenant_id") @db.Uuid
+  subscriberId       String             @map("subscriber_id") @db.Uuid
+  serviceId          String             @map("service_id") @db.Uuid
+  packageId          String             @map("package_id") @db.Uuid
+  packageVersionId   String             @map("package_version_id") @db.Uuid
+  partnerId          String?            @map("partner_id") @db.Uuid
+  priceSnapshot      Json               @map("price_snapshot")
+  monthlyPriceMinor  BigInt             @map("monthly_price_minor")
+  currency           String             @default("USD")
+  billingCycleType   BillingCycleType   @default(CALENDAR_MONTH) @map("billing_cycle_type")
+  anchorDay          Int?               @map("anchor_day")
+  currentPeriodStart DateTime           @map("current_period_start") @db.Timestamptz(6)
+  currentPeriodEnd   DateTime           @map("current_period_end") @db.Timestamptz(6)
+  nextBillingDate    DateTime           @map("next_billing_date") @db.Date
+  autoRenew          Boolean            @default(false) @map("auto_renew")
+  graceDays          Int                @default(3) @map("grace_days")
+  status             SubscriptionStatus @default(ACTIVE)
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant  Tenant          @relation(fields: [tenantId], references: [id])
+  notices RenewalNotice[]
+
+  @@index([tenantId, nextBillingDate, status])
+  @@index([tenantId, subscriberId])
+  @@map("subscriptions")
+}
+
+model RenewalNotice {
+  id                   String              @id @default(uuid()) @db.Uuid
+  tenantId             String              @map("tenant_id") @db.Uuid
+  subscriptionId       String              @map("subscription_id") @db.Uuid
+  subscriberId         String              @map("subscriber_id") @db.Uuid
+  targetPeriodKey      String              @map("target_period_key")
+  periodStart          DateTime            @map("period_start") @db.Timestamptz(6)
+  periodEnd            DateTime            @map("period_end") @db.Timestamptz(6)
+  dueDate              DateTime            @map("due_date") @db.Date
+  suggestedAmountMinor BigInt              @map("suggested_amount_minor")
+  currency             String              @default("USD")
+  status               RenewalNoticeStatus @default(NOTIFIED)
+  convertedInvoiceId   String?             @map("converted_invoice_id") @db.Uuid
+  voidedAt             DateTime?           @map("voided_at") @db.Timestamptz(6)
+  voidReason           String?             @map("void_reason")
+  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id])
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, subscriptionId, targetPeriodKey])
+  @@index([tenantId, status, dueDate])
+  @@map("renewal_notices")
+}
+
+model BillingRun {
+  id             String           @id @default(uuid()) @db.Uuid
+  tenantId       String           @map("tenant_id") @db.Uuid
+  runKey         String           @map("run_key")
+  runDate        DateTime         @map("run_date") @db.Date
+  status         BillingRunStatus @default(RUNNING)
+  totalItems     Int              @default(0) @map("total_items")
+  succeededItems Int              @default(0) @map("succeeded_items")
+  skippedItems   Int              @default(0) @map("skipped_items")
+  failedItems    Int              @default(0) @map("failed_items")
+  startedAt      DateTime         @default(now()) @map("started_at") @db.Timestamptz(6)
+  completedAt    DateTime?        @map("completed_at") @db.Timestamptz(6)
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id])
+  items  BillingRunItem[]
+
+  @@unique([tenantId, runKey])
+  @@index([tenantId, runDate])
+  @@map("billing_runs")
+}
+
+model BillingRunItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  billingRunId   String   @map("billing_run_id") @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  periodKey      String   @map("period_key")
+  status         String
+  invoiceId      String?  @map("invoice_id") @db.Uuid
+  errorMessage   String?  @map("error_message")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id])
+  billingRun BillingRun @relation(fields: [billingRunId], references: [id], onDelete: Cascade)
+
+  @@unique([billingRunId, subscriptionId, periodKey])
+  @@index([tenantId, billingRunId])
+  @@map("billing_run_items")
+}
+
+model InvoiceSequence {
+  tenantId   String @map("tenant_id") @db.Uuid
+  docPrefix  String @map("doc_prefix")
+  fiscalYear Int    @map("fiscal_year")
+  nextValue  Int    @default(1) @map("next_value")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@id([tenantId, docPrefix, fiscalYear])
+  @@map("invoice_sequences")
+}
+
+model Invoice {
+  id                  String         @id @default(uuid()) @db.Uuid
+  tenantId            String         @map("tenant_id") @db.Uuid
+  invoiceNumber       String         @map("invoice_number")
+  docType             InvoiceDocType @default(INVOICE) @map("doc_type")
+  arising             InvoiceArising @default(MANUAL)
+  status              InvoiceStatus  @default(DRAFT)
+  subscriberId        String         @map("subscriber_id") @db.Uuid
+  subscriptionId      String?        @map("subscription_id") @db.Uuid
+  partnerId           String?        @map("partner_id") @db.Uuid
+  periodKey           String?        @map("period_key")
+  netAmountMinor      BigInt         @map("net_amount_minor")
+  taxAmountMinor      BigInt         @default(0) @map("tax_amount_minor")
+  totalAmountMinor    BigInt         @map("total_amount_minor")
+  currency            String         @default("USD")
+  taxMode             String         @default("NONE") @map("tax_mode")
+  taxRateSnapshot     Json           @default("[]") @map("tax_rate_snapshot")
+  dueDate             DateTime       @map("due_date") @db.Date
+  graceEndsAt         DateTime?      @map("grace_ends_at") @db.Timestamptz(6)
+  issuedAt            DateTime?      @map("issued_at") @db.Timestamptz(6)
+  postedJournalId     String?        @map("posted_journal_id") @db.Uuid
+  wholesaleJournalId  String?        @map("wholesale_journal_id") @db.Uuid
+  wholesaleCostMinor  BigInt         @default(0) @map("wholesale_cost_minor")
+  creditForInvoiceId  String?        @map("credit_for_invoice_id") @db.Uuid
+  writtenOffAt        DateTime?      @map("written_off_at") @db.Timestamptz(6)
+  writeOffReason      String?        @map("write_off_reason")
+  writtenOffByUserId  String?        @map("written_off_by_user_id") @db.Uuid
+  notes               String?
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant              @relation(fields: [tenantId], references: [id])
+  lines         InvoiceLine[]
+  allocations   PaymentAllocation[]
+  dunningEvents DunningEvent[]
+
+  @@unique([tenantId, invoiceNumber])
+  @@unique([tenantId, subscriptionId, periodKey])
+  @@index([tenantId, subscriberId, status])
+  @@index([tenantId, partnerId, status])
+  @@index([tenantId, status, dueDate])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id             String @id @default(uuid()) @db.Uuid
+  tenantId       String @map("tenant_id") @db.Uuid
+  invoiceId      String @map("invoice_id") @db.Uuid
+  description    String
+  quantity       Int    @default(1)
+  unitPriceMinor BigInt @map("unit_price_minor")
+  netMinor       BigInt @map("net_minor")
+  taxMinor       BigInt @default(0) @map("tax_minor")
+  totalMinor     BigInt @map("total_minor")
+  taxSnapshot    Json   @default("[]") @map("tax_snapshot")
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, invoiceId])
+  @@map("invoice_lines")
+}
+
+model DunningEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  invoiceId String   @map("invoice_id") @db.Uuid
+  stepKey   String   @map("step_key")
+  channel   String   @default("OUTBOX")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, invoiceId, stepKey])
+  @@index([tenantId])
+  @@map("dunning_events")
+}
+
+// Stage J — Payments, Allocations, Credits, Staff Handover & Unused Payment-Intent Stub
+model Payment {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @map("tenant_id") @db.Uuid
+  receiptNumber   String        @map("receipt_number")
+  idempotencyKey  String        @map("idempotency_key")
+  subscriberId    String        @map("subscriber_id") @db.Uuid
+  partnerId       String?       @map("partner_id") @db.Uuid
+  method          PaymentMethod @default(CASH)
+  amountMinor     BigInt        @map("amount_minor")
+  currency        String        @default("USD")
+  payerName       String?       @map("payer_name")
+  collectorUserId String?       @map("collector_user_id") @db.Uuid
+  reference       String?
+  evidenceFileId  String?       @map("evidence_file_id") @db.Uuid
+  status          PaymentStatus @default(SUCCEEDED)
+  paymentDate     DateTime      @map("payment_date") @db.Date
+  postedJournalId String?       @map("posted_journal_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant      Tenant              @relation(fields: [tenantId], references: [id])
+  allocations PaymentAllocation[]
+  custody     StaffCashCustody?
+
+  @@unique([tenantId, receiptNumber])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, subscriberId])
+  @@index([tenantId, collectorUserId])
+  @@map("payments")
+}
+
+model PaymentAllocation {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  paymentId          String   @map("payment_id") @db.Uuid
+  invoiceId          String   @map("invoice_id") @db.Uuid
+  amountMinor        BigInt   @map("amount_minor")
+  allocationStrategy String   @default("SPECIFIC") @map("allocation_strategy")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, invoiceId])
+  @@index([tenantId, paymentId])
+  @@map("payment_allocations")
+}
+
+model CustomerCreditLine {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  subscriberId String   @map("subscriber_id") @db.Uuid
+  amountMinor  BigInt   @map("amount_minor")
+  currency     String   @default("USD")
+  sourceType   String   @map("source_type")
+  sourceId     String?  @map("source_id")
+  description  String?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, subscriberId])
+  @@map("customer_credit_lines")
+}
+
+// C-08: Unused payment-intent schema stub for future gateways (Phase 5+)
+model PaymentIntent {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  subscriberId String   @map("subscriber_id") @db.Uuid
+  provider     String
+  amountMinor  BigInt   @map("amount_minor")
+  currency     String   @default("USD")
+  status       String   @default("UNUSED_STUB")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId])
+  @@map("payment_intents")
+}
+
+// J7 — Staff cash custody & handover (C-24 / WS-CASH-001..007)
+model StaffCashCustody {
+  id                String            @id @default(uuid()) @db.Uuid
+  tenantId          String            @map("tenant_id") @db.Uuid
+  paymentId         String            @unique @map("payment_id") @db.Uuid
+  collectorUserId   String            @map("collector_user_id") @db.Uuid
+  amountMinor       BigInt            @map("amount_minor")
+  handedOverMinor   BigInt            @default(0) @map("handed_over_minor")
+  discrepancyMinor  BigInt            @default(0) @map("discrepancy_minor")
+  discrepancyReason String?           @map("discrepancy_reason")
+  currency          String            @default("USD")
+  status            CashCustodyStatus @default(PENDING_HANDOVER)
+  confirmedByUserId String?           @map("confirmed_by_user_id") @db.Uuid
+  confirmedAt       DateTime?         @map("confirmed_at") @db.Timestamptz(6)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, status, collectorUserId])
+  @@map("staff_cash_custodies")
+}
+
+// Stage K — Reconciliation exception queue
+model ReconciliationException {
+  id               String               @id @default(uuid()) @db.Uuid
+  tenantId         String               @map("tenant_id") @db.Uuid
+  checkType        String               @map("check_type")
+  severity         String               @default("HIGH")
+  resourceType     String               @map("resource_type")
+  resourceId       String               @map("resource_id")
+  expectedMinor    BigInt               @map("expected_minor")
+  actualMinor      BigInt               @map("actual_minor")
+  differenceMinor  BigInt               @map("difference_minor")
+  status           ReconciliationStatus @default(OPEN)
+  resolutionNote   String?              @map("resolution_note")
+  resolvedByUserId String?              @map("resolved_by_user_id") @db.Uuid
+  resolvedAt       DateTime?            @map("resolved_at") @db.Timestamptz(6)
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, status])
+  @@map("reconciliation_exceptions")
 }

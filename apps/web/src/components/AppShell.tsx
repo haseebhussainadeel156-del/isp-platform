@@ -48,6 +48,9 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
     { href: '/subscribers', label: t.nav.subscribers, show: inTenant && perms.has('subscriber.subscriber.read') },
     { href: '/search', label: t.nav.search, show: inTenant && perms.has('subscriber.subscriber.read') },
     { href: '/partners', label: t.nav.partners, show: inTenant && perms.has('partner.partner.read') },
+    { href: '/billing', label: t.nav.billing, show: inTenant && perms.has('billing.invoice.read') },
+    { href: '/payments', label: t.nav.payments, show: inTenant && perms.has('billing.payment.read') },
+    { href: '/ledger', label: t.nav.ledger, show: inTenant && perms.has('finance.journal.read') },
     { href: '/bulk-jobs', label: t.nav.bulkJobs, show: inTenant && perms.has('subscriber.subscriber.read') },
     {
       href: '/imports',
