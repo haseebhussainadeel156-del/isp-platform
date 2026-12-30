@@ -131,14 +131,19 @@ export class ImportsService {
         },
       });
 
-      const [areas, branches, existingPhones] = await Promise.all([
+      const [areas, branches, existingSubs] = await Promise.all([
         tx.area.findMany({ where: { tenantId: auth.tenantId! }, select: { id: true, code: true } }),
         tx.branch.findMany({ where: { tenantId: auth.tenantId! }, select: { id: true, code: true } }),
-        tx.subscriber.findMany({ where: { tenantId: auth.tenantId! }, select: { id: true, phoneNormalized: true } }),
+        tx.subscriber.findMany({
+          where: { tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+          select: { id: true, phoneNormalized: true, emailNormalized: true, identityNormalized: true },
+        }),
       ]);
       const areaByCode = new Map(areas.map((a) => [a.code.toUpperCase(), a.id]));
       const branchByCode = new Map(branches.map((b) => [b.code.toUpperCase(), b.id]));
-      const phoneSet = new Set(existingPhones.map((p) => p.phoneNormalized));
+      const phoneSet = new Set(existingSubs.map((p) => p.phoneNormalized));
+      const emailSet = new Set(existingSubs.map((p) => p.emailNormalized).filter((x): x is string => Boolean(x)));
+      const idSet = new Set(existingSubs.map((p) => p.identityNormalized).filter((x): x is string => Boolean(x)));
 
       const mapCol = (target: string, raw: Record<string, string>) => {
         const mapped = input.columnMapping[target];
@@ -164,6 +169,8 @@ export class ImportsService {
       let warningRows = 0;
       let invalidRows = 0;
       const seenPhonesInFile = new Set<string>();
+      const seenEmailsInFile = new Set<string>();
+      const seenIdsInFile = new Set<string>();
       const rowRecords: Prisma.ImportJobRowCreateManyInput[] = [];
 
       for (let i = 0; i < parsed.rows.length; i++) {
@@ -202,19 +209,33 @@ export class ImportsService {
         let branchId: string | null = auth.branchId ?? null;
         if (branchCode) {
           const resolved = branchByCode.get(branchCode);
-          if (!resolved) errors.push(`Unknown branch_code "${branchCode}".`);
-          else if (!auth.branchId) branchId = resolved;
+          if (!resolved) {
+            errors.push(`Unknown branch_code "${branchCode}".`);
+          } else if (auth.branchId && resolved !== auth.branchId) {
+            errors.push(`branch_code "${branchCode}" is outside your branch scope.`);
+          } else {
+            branchId = resolved;
+          }
         }
 
-        if (phoneNorm && (phoneSet.has(phoneNorm) || seenPhonesInFile.has(phoneNorm))) {
+        const emailNorm = normalizeEmail(email);
+        const identityNorm = normalizeIdentityNumber(identityNumber);
+        const dupFields: string[] = [];
+        if (phoneNorm && (phoneSet.has(phoneNorm) || seenPhonesInFile.has(phoneNorm))) dupFields.push(`phone "${phoneNorm}"`);
+        if (emailNorm && (emailSet.has(emailNorm) || seenEmailsInFile.has(emailNorm))) dupFields.push(`email "${emailNorm}"`);
+        if (identityNorm && (idSet.has(identityNorm) || seenIdsInFile.has(identityNorm))) dupFields.push(`identity "${identityNorm}"`);
+
+        if (dupFields.length > 0) {
           if (input.duplicatePolicy === 'REJECT') {
-            errors.push(`Duplicate phone "${phoneNorm}" (policy=REJECT).`);
+            errors.push(`Duplicate ${dupFields.join(', ')} (policy=REJECT).`);
           } else {
             hasWarning = true;
-            errors.push(`Duplicate phone "${phoneNorm}" will be ${input.duplicatePolicy.toLowerCase()}ed.`);
+            errors.push(`Duplicate ${dupFields.join(', ')} will be ${input.duplicatePolicy.toLowerCase()}ed.`);
           }
         }
         if (phoneNorm) seenPhonesInFile.add(phoneNorm);
+        if (emailNorm) seenEmailsInFile.add(emailNorm);
+        if (identityNorm) seenIdsInFile.add(identityNorm);
 
         const validationStatus =
           errors.some((e) => !e.includes('will be update') && !e.includes('will be skip'))
@@ -356,7 +377,15 @@ export class ImportsService {
 
           try {
             const existing = await tx.subscriber.findFirst({
-              where: { tenantId: auth.tenantId!, phoneNormalized: d.phoneNormalized },
+              where: {
+                tenantId: auth.tenantId!,
+                ...(auth.branchId ? { branchId: auth.branchId } : {}),
+                OR: [
+                  { phoneNormalized: d.phoneNormalized },
+                  ...(d.emailNormalized ? [{ emailNormalized: d.emailNormalized }] : []),
+                  ...(d.identityNormalized ? [{ identityNormalized: d.identityNormalized }] : []),
+                ],
+              },
               select: { id: true },
             });
 
@@ -371,8 +400,15 @@ export class ImportsService {
                   where: { id: existing.id },
                   data: {
                     displayName: d.displayName,
+                    type: d.type,
                     email: d.email,
                     emailNormalized: d.emailNormalized,
+                    identityType: d.identityType,
+                    identityNumber: d.identityNumber,
+                    identityNormalized: d.identityNormalized,
+                    areaId: d.areaId,
+                    ...(d.branchId ? { branchId: d.branchId } : {}),
+                    billingType: d.billingType,
                     tags: d.tags,
                   },
                 });

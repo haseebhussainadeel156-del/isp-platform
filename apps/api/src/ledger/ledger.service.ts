@@ -202,6 +202,19 @@ export class LedgerService {
   async seedAccounts(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const map = await this.ensureChartOfAccountsTx(tx, auth.tenantId!, 'USD');
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'accounts.seeded',
+        resourceType: 'ledger_account',
+        resourceId: auth.tenantId,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { count: map.size },
+      });
       return { data: Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code)) };
     });
   }
@@ -224,20 +237,39 @@ export class LedgerService {
   }
 
   async createPeriod(auth: AuthContext, input: z.infer<typeof createPeriodSchema>) {
+    const startDate = new Date(`${input.startDate}T00:00:00.000Z`);
+    const endDate = new Date(`${input.endDate}T00:00:00.000Z`);
+    if (startDate > endDate) {
+      throw Errors.validation('Fiscal period startDate must be on or before endDate.');
+    }
     try {
       const period = await this.db.withTenant(auth.tenantId!, async (tx) => {
+        const overlapping = await tx.fiscalPeriod.findFirst({
+          where: {
+            tenantId: auth.tenantId!,
+            startDate: { lte: endDate },
+            endDate: { gte: startDate },
+          },
+          select: { code: true },
+        });
+        if (overlapping) {
+          throw Errors.conflict(
+            'PERIOD_OVERLAP',
+            `Period dates overlap existing fiscal period "${overlapping.code}".`,
+          );
+        }
         const created = await tx.fiscalPeriod.create({
           data: {
             tenantId: auth.tenantId!,
             code: input.code,
-            startDate: new Date(`${input.startDate}T00:00:00.000Z`),
-            endDate: new Date(`${input.endDate}T00:00:00.000Z`),
+            startDate,
+            endDate,
             status: 'OPEN',
           },
         });
         await writeAudit(tx, {
           tenantId: auth.tenantId,
-          actorType: 'USER',
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
           action: 'fiscal_period.created',
@@ -261,13 +293,19 @@ export class LedgerService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const period = await tx.fiscalPeriod.findFirst({ where: { id, tenantId: auth.tenantId! } });
       if (!period) throw Errors.notFound('PERIOD_NOT_FOUND', 'Fiscal period not found.');
+      if (period.status === 'HARD_CLOSE' && mode === 'SOFT_CLOSE') {
+        throw Errors.conflict(
+          'INVALID_PERIOD_TRANSITION',
+          'Cannot downgrade a HARD_CLOSE fiscal period to SOFT_CLOSE. Use the reopen endpoint with a reason.',
+        );
+      }
       const updated = await tx.fiscalPeriod.update({
         where: { id: period.id },
         data: { status: mode, closedAt: new Date(), closedByUserId: auth.userId },
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'fiscal_period.closed',
@@ -286,13 +324,16 @@ export class LedgerService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const period = await tx.fiscalPeriod.findFirst({ where: { id, tenantId: auth.tenantId! } });
       if (!period) throw Errors.notFound('PERIOD_NOT_FOUND', 'Fiscal period not found.');
+      if (period.status === 'OPEN') {
+        throw Errors.conflict('PERIOD_ALREADY_OPEN', 'This fiscal period is already OPEN.');
+      }
       const updated = await tx.fiscalPeriod.update({
         where: { id: period.id },
         data: { status: 'OPEN', reopenedReason: reason },
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'fiscal_period.reopened',
@@ -375,6 +416,9 @@ export class LedgerService {
       include: { lines: { include: { account: true } } },
     });
     if (!original) throw Errors.notFound('JOURNAL_NOT_FOUND', 'Journal entry not found.');
+    if (original.reversalOfId) {
+      throw Errors.conflict('CANNOT_REVERSE_REVERSAL', 'A reversal journal entry cannot itself be reversed.');
+    }
     if (original.reversedById) {
       throw Errors.conflict('ALREADY_REVERSED', 'This journal entry has already been reversed.');
     }
@@ -412,7 +456,7 @@ export class LedgerService {
       const rev = await this.reverseJournalTx(tx, auth.tenantId!, id, reason, auth.userId);
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'journal.reversed',

@@ -271,6 +271,26 @@ export class BulkJobsService {
               });
             }
 
+            await writeAudit(tx, {
+              tenantId: auth.tenantId,
+              actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+              actorUserId: auth.userId,
+              actorMembershipId: auth.membershipId,
+              action: `subscriber.${freshJob.jobType.toLowerCase()}`,
+              resourceType: 'subscriber',
+              resourceId: sub.id,
+              ip: auth.ip,
+              userAgent: auth.userAgent,
+              correlationId: auth.requestId,
+              metadata: {
+                bulkJobId: jobId,
+                reason: payload.reason ?? null,
+                ...(freshJob.jobType === 'BULK_OWNER_CHANGE'
+                  ? { previousOwnerMembershipId: sub.ownerMembershipId, newOwnerMembershipId: payload.newOwnerMembershipId ?? null }
+                  : { previousStatus: sub.status }),
+              },
+            });
+
             await tx.bulkJobItem.update({
               where: { id: item.id },
               data: { status: 'SUCCEEDED', processedAt: new Date() },

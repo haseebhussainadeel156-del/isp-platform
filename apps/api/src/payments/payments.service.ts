@@ -382,8 +382,19 @@ export class PaymentsService {
 
   async listPayments(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      let branchSubIds: string[] | null = null;
+      if (auth.branchId) {
+        const subs = await tx.subscriber.findMany({
+          where: { tenantId: auth.tenantId!, branchId: auth.branchId },
+          select: { id: true },
+        });
+        branchSubIds = subs.map((s) => s.id);
+      }
       const rows = await tx.payment.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(branchSubIds !== null ? { subscriberId: { in: branchSubIds } } : {}),
+        },
         include: { allocations: true, custody: true },
         orderBy: { createdAt: 'desc' },
         take: 100,
@@ -396,8 +407,19 @@ export class PaymentsService {
 
   async listHandovers(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      let branchSubIds: string[] | null = null;
+      if (auth.branchId) {
+        const subs = await tx.subscriber.findMany({
+          where: { tenantId: auth.tenantId!, branchId: auth.branchId },
+          select: { id: true },
+        });
+        branchSubIds = subs.map((s) => s.id);
+      }
       const rows = await tx.staffCashCustody.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(branchSubIds !== null ? { payment: { subscriberId: { in: branchSubIds } } } : {}),
+        },
         include: { payment: { select: { receiptNumber: true, paymentDate: true, subscriberId: true } } },
         orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
         take: 100,
@@ -563,6 +585,19 @@ export class PaymentsService {
           description: iouRepay > 0n ? `Deposit (repaid ${iouRepay} IOU)` : (input.description ?? 'Cash deposit'),
         },
       });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.deposited',
+        resourceType: 'partner_wallet',
+        resourceId: wallet.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { partnerId, amountMinor: input.amountMinor.toString(), iouRepaidMinor: iouRepay.toString() },
+      });
       return {
         data: {
           idempotentReplay: false,
@@ -613,6 +648,19 @@ export class PaymentsService {
           description: `Admin ${kind} credit`,
         },
       });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.admin_credited',
+        resourceType: 'partner_wallet',
+        resourceId: wallet.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { partnerId, kind, amountMinor: input.amountMinor.toString() },
+      });
       return { data: { idempotentReplay: false, journalId: entry.id, availableBalanceMinor: updated.availableBalanceMinor.toString() } };
     });
   }
@@ -624,6 +672,12 @@ export class PaymentsService {
       const locked = await this.lockWalletsTx(tx, auth.tenantId!, [fromPartnerId, input.toPartnerId]);
       const src = locked.get(fromPartnerId)!;
       const dst = locked.get(input.toPartnerId)!;
+      if (src.currency !== dst.currency) {
+        throw Errors.conflict(
+          'CURRENCY_MISMATCH',
+          `Cannot transfer between wallets in different currencies (${src.currency} vs ${dst.currency}).`,
+        );
+      }
 
       const existing = await tx.journalEntry.findUnique({
         where: { tenantId_postingKey: { tenantId: auth.tenantId!, postingKey: `wtr:${input.idempotencyKey}` } },
@@ -679,6 +733,19 @@ export class PaymentsService {
             description: 'Upstream transfer received',
           },
         ],
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.transferred',
+        resourceType: 'partner_wallet',
+        resourceId: src.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { fromPartnerId, toPartnerId: input.toPartnerId, amountMinor: input.amountMinor.toString(), currency: src.currency },
       });
       return { data: { idempotentReplay: false, journalId: entry.id } };
     });
@@ -770,11 +837,20 @@ export class PaymentsService {
       ]);
       if (!pkg) throw Errors.notFound('PACKAGE_NOT_FOUND', 'Package not found.');
       if (!sub) throw Errors.notFound('SUBSCRIBER_NOT_FOUND', 'Subscriber not found.');
+      if (sub.status === 'TERMINATED') {
+        throw Errors.conflict('SUBSCRIBER_TERMINATED', 'Cannot trust-activate a terminated subscriber.');
+      }
+      if (auth.branchId && sub.branchId && sub.branchId !== auth.branchId) {
+        throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'Subscriber belongs to a different branch.');
+      }
       const byId = new Map(allPartners.map((p) => [p.id, p]));
       const activating = byId.get(input.partnerId);
       if (!activating) throw Errors.notFound('PARTNER_NOT_FOUND', 'Activating partner not found.');
+      if (activating.status !== 'ACTIVE') {
+        throw Errors.conflict('PARTNER_NOT_ACTIVE', `Partner "${activating.name}" is ${activating.status}.`);
+      }
 
-      // Build root -> activating chain and read rates
+      // Build root -> activating chain and read effective rates
       const chainPartners: typeof allPartners = [];
       let cur: (typeof allPartners)[number] | undefined = activating;
       const seen = new Set<string>();
@@ -784,11 +860,14 @@ export class PaymentsService {
         cur = cur.parentPartnerId ? byId.get(cur.parentPartnerId) : undefined;
       }
 
+      const now = new Date();
       const assignments = await tx.resellerPackageAssignment.findMany({
         where: {
           tenantId: auth.tenantId!,
           packageId: pkg.id,
           resellerRef: { in: chainPartners.map((p) => p.id) },
+          effectiveFrom: { lte: now },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
         },
         orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
       });

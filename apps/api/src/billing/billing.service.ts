@@ -189,9 +189,21 @@ export class BillingService {
   async createSubscription(auth: AuthContext, input: z.infer<typeof createSubscriptionSchema>) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const svc = await tx.subscriberService.findFirst({
-        where: { id: input.serviceId, subscriberId: input.subscriberId, tenantId: auth.tenantId! },
+        where: {
+          id: input.serviceId,
+          subscriberId: input.subscriberId,
+          tenantId: auth.tenantId!,
+          subscriber: { ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        },
       });
       if (!svc) throw Errors.notFound('SERVICE_NOT_FOUND', 'Service not found for subscriber.');
+      if (input.partnerId) {
+        const partner = await tx.partner.findFirst({
+          where: { id: input.partnerId, tenantId: auth.tenantId! },
+          select: { id: true },
+        });
+        if (!partner) throw Errors.badRequest('PARTNER_NOT_FOUND', 'Partner does not exist in this workspace.');
+      }
 
       const startCal = parseCalendarDate(input.startDateIso);
       const periodStart = new Date(Date.UTC(startCal.year, startCal.month - 1, startCal.day));
@@ -225,6 +237,19 @@ export class BillingService {
           graceDays: input.graceDays,
           status: 'ACTIVE',
         },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'subscription.created',
+        resourceType: 'subscription',
+        resourceId: sub.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { subscriberId: sub.subscriberId, serviceId: sub.serviceId, billingCycleType: sub.billingCycleType },
       });
       return {
         data: {
@@ -357,7 +382,7 @@ export class BillingService {
       }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'renewal_notice.void_sweep',
@@ -378,7 +403,14 @@ export class BillingService {
     const runDate = new Date(`${input.runDate}T00:00:00.000Z`);
     const runKey = input.runKey ?? `run:${input.runDate}`;
 
-    return this.db.withTenant(auth.tenantId!, async (tx) => {
+    // Initialize run record and fetch due subscriptions with a short lock-checked transaction.
+    const { runId, dueSubs } = await this.db.withTenant(auth.tenantId!, async (tx) => {
+      const lockRows = await tx.$queryRaw<Array<{ locked: boolean }>>`
+        SELECT pg_try_advisory_xact_lock(hashtext(${`billing-run:${auth.tenantId!}:${runKey}`})) AS locked
+      `;
+      if (lockRows[0]?.locked !== true) {
+        throw Errors.conflict('BILLING_RUN_IN_PROGRESS', `Billing run "${runKey}" is already executing.`);
+      }
       let run = await tx.billingRun.findUnique({
         where: { tenantId_runKey: { tenantId: auth.tenantId!, runKey } },
       });
@@ -387,8 +419,7 @@ export class BillingService {
           data: { tenantId: auth.tenantId!, runKey, runDate, status: 'RUNNING' },
         });
       }
-
-      const dueSubs = await tx.subscription.findMany({
+      const subs = await tx.subscription.findMany({
         where: {
           tenantId: auth.tenantId!,
           autoRenew: true,
@@ -396,45 +427,53 @@ export class BillingService {
           nextBillingDate: { lte: runDate },
         },
       });
+      return { runId: run.id, dueSubs: subs };
+    });
 
-      let succeeded = 0;
-      let skipped = 0;
-      let failed = 0;
+    let succeeded = 0;
+    let skipped = 0;
+    let failed = 0;
 
-      for (const sub of dueSubs) {
-        const startCal = toCalendarDate(sub.currentPeriodEnd, 'UTC');
-        const periodStart = new Date(Date.UTC(startCal.year, startCal.month - 1, startCal.day));
-        const nextCal = nextRollingAnchorDate(startCal, sub.anchorDay ?? startCal.day, 1);
-        const periodEnd = new Date(Date.UTC(nextCal.year, nextCal.month - 1, nextCal.day));
-        const periodKey = buildPeriodKey(periodStart, periodEnd);
+    // Process each subscription in its OWN transaction so one DB error never aborts remaining items (25P02).
+    for (const sub of dueSubs) {
+      const startCal = toCalendarDate(sub.currentPeriodEnd, 'UTC');
+      const periodStart = new Date(Date.UTC(startCal.year, startCal.month - 1, startCal.day));
+      const periodEnd =
+        sub.billingCycleType === 'CALENDAR_MONTH'
+          ? (() => {
+              const nextCal = nextRollingAnchorDate(startCal, sub.anchorDay ?? startCal.day, 1);
+              return new Date(Date.UTC(nextCal.year, nextCal.month - 1, nextCal.day));
+            })()
+          : customDaysExpiry(periodStart, 30);
+      const periodKey = buildPeriodKey(periodStart, periodEnd);
 
-        const existingInv = await tx.invoice.findFirst({
-          where: { tenantId: auth.tenantId!, subscriptionId: sub.id, periodKey },
-        });
-        if (existingInv) {
-          skipped++;
-          await tx.billingRunItem.upsert({
-            where: {
-              billingRunId_subscriptionId_periodKey: {
-                billingRunId: run.id,
+      try {
+        const outcome = await this.db.withTenant(auth.tenantId!, async (tx) => {
+          const existingInv = await tx.invoice.findFirst({
+            where: { tenantId: auth.tenantId!, subscriptionId: sub.id, periodKey },
+          });
+          if (existingInv) {
+            await tx.billingRunItem.upsert({
+              where: {
+                billingRunId_subscriptionId_periodKey: {
+                  billingRunId: runId,
+                  subscriptionId: sub.id,
+                  periodKey,
+                },
+              },
+              create: {
+                tenantId: auth.tenantId!,
+                billingRunId: runId,
                 subscriptionId: sub.id,
                 periodKey,
+                status: 'SKIPPED_DUPLICATE',
+                invoiceId: existingInv.id,
               },
-            },
-            create: {
-              tenantId: auth.tenantId!,
-              billingRunId: run.id,
-              subscriptionId: sub.id,
-              periodKey,
-              status: 'SKIPPED_DUPLICATE',
-              invoiceId: existingInv.id,
-            },
-            update: {},
-          });
-          continue;
-        }
+              update: {},
+            });
+            return 'skipped' as const;
+          }
 
-        try {
           const inv = await this.createAndOptionallyIssueInvoiceTx(tx, auth, {
             subscriberId: sub.subscriberId,
             subscriptionId: sub.id,
@@ -460,14 +499,14 @@ export class BillingService {
           await tx.billingRunItem.upsert({
             where: {
               billingRunId_subscriptionId_periodKey: {
-                billingRunId: run.id,
+                billingRunId: runId,
                 subscriptionId: sub.id,
                 periodKey,
               },
             },
             create: {
               tenantId: auth.tenantId!,
-              billingRunId: run.id,
+              billingRunId: runId,
               subscriptionId: sub.id,
               periodKey,
               status: 'ISSUED',
@@ -475,33 +514,39 @@ export class BillingService {
             },
             update: { status: 'ISSUED', invoiceId: inv.id },
           });
-          succeeded++;
-        } catch (err) {
-          failed++;
-          await tx.billingRunItem.upsert({
+          return 'succeeded' as const;
+        });
+        if (outcome === 'skipped') skipped++;
+        else succeeded++;
+      } catch (err) {
+        failed++;
+        await this.db.withTenant(auth.tenantId!, (tx) =>
+          tx.billingRunItem.upsert({
             where: {
               billingRunId_subscriptionId_periodKey: {
-                billingRunId: run.id,
+                billingRunId: runId,
                 subscriptionId: sub.id,
                 periodKey,
               },
             },
             create: {
               tenantId: auth.tenantId!,
-              billingRunId: run.id,
+              billingRunId: runId,
               subscriptionId: sub.id,
               periodKey,
               status: 'FAILED',
               errorMessage: err instanceof Error ? err.message : 'Billing error',
             },
             update: { status: 'FAILED', errorMessage: err instanceof Error ? err.message : 'Billing error' },
-          });
-        }
+          }),
+        );
       }
+    }
 
-      const finalStatus = failed === 0 ? 'COMPLETED' : succeeded === 0 ? 'FAILED' : 'PARTIAL';
+    const finalStatus = failed === 0 ? 'COMPLETED' : succeeded === 0 ? 'FAILED' : 'PARTIAL';
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
       const updated = await tx.billingRun.update({
-        where: { id: run.id },
+        where: { id: runId },
         data: {
           status: finalStatus,
           totalItems: dueSubs.length,
@@ -510,6 +555,19 @@ export class BillingService {
           failedItems: failed,
           completedAt: new Date(),
         },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'billing_run.completed',
+        resourceType: 'billing_run',
+        resourceId: runId,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { runKey, status: finalStatus, total: dueSubs.length, succeeded, skipped, failed },
       });
       return { data: updated };
     });
@@ -683,8 +741,19 @@ export class BillingService {
 
   async listInvoices(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      let branchSubIds: string[] | null = null;
+      if (auth.branchId) {
+        const subs = await tx.subscriber.findMany({
+          where: { tenantId: auth.tenantId!, branchId: auth.branchId },
+          select: { id: true },
+        });
+        branchSubIds = subs.map((s) => s.id);
+      }
       const rows = await tx.invoice.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(branchSubIds !== null ? { subscriberId: { in: branchSubIds } } : {}),
+        },
         include: { allocations: { select: { amountMinor: true } }, lines: true },
         orderBy: { createdAt: 'desc' },
         take: 100,
