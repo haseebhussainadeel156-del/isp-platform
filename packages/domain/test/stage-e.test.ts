@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   BelowCostPriceError,
   EXACT_MINOR_UNIT_POLICY,
+  RADIUS_DICTIONARY,
+  addDuration,
   buildAreaTree,
   calculatePricingPreview,
   compileRadiusPolicyPreview,
+  computeRenewalExpiryWithCarryover,
   evaluateFormula,
   evaluateTransitionDebounce,
+  isValidTimeOfDay,
   reconcileOfflineTransition,
   resolveAllocationAt,
   resolveEffectivePrice,
@@ -135,6 +139,122 @@ describe('E3 — vendor-neutral RADIUS policy compiler stub (§16.3)', () => {
     expect(preview.warnings.some((w) => w.code === 'VENDOR_RATE_ATTR_DEFERRED')).toBe(true);
     expect(preview.warnings.some((w) => w.code === 'MISSING_EXPIRED_FALLBACK')).toBe(true);
     expect(preview.warnings.some((w) => w.code === 'MISSING_DISABLED_FALLBACK')).toBe(true);
+  });
+
+  it('preserves Check/Reply type, operator, asymmetric burst time, and dictionary defaults', () => {
+    const simEntry = RADIUS_DICTIONARY.find((d) => d.attribute === 'Simultaneous-Use');
+    expect(simEntry?.defaultAttrType).toBe('CHECK');
+    expect(simEntry?.defaultOp).toBe(':=');
+
+    const preview = compileRadiusPolicyPreview(
+      {
+        downloadKbps: 4000,
+        uploadKbps: 4000,
+        burstDownloadKbps: 8000,
+        burstUploadKbps: 8000,
+        burstThresholdDownloadKbps: 3000,
+        burstThresholdUploadKbps: 3000,
+        burstTimeUploadSeconds: 30,
+        burstTimeDownloadSeconds: 20,
+        priority: 8,
+        simultaneousSessions: 1,
+        extraAttributes: [
+          { attribute: 'Mikrotik-Group', value: 'vip', attrType: 'REPLY', op: ':=' },
+          { attribute: 'NAS-Port-Type', value: 'Ethernet', attrType: 'CHECK', op: '==' },
+        ],
+      },
+      'MIKROTIK_STUB',
+    );
+    expect(
+      preview.wouldSend.some(
+        (a) =>
+          a.attribute === 'Mikrotik-Rate-Limit' &&
+          a.attrType === 'REPLY' &&
+          a.op === ':=' &&
+          a.value === '4M/4M 8M/8M 3M/3M 30/20 8',
+      ),
+    ).toBe(true);
+    expect(
+      preview.wouldSend.some((a) => a.attribute === 'Simultaneous-Use' && a.attrType === 'CHECK' && a.op === ':='),
+    ).toBe(true);
+    expect(
+      preview.wouldSend.some((a) => a.attribute === 'NAS-Port-Type' && a.attrType === 'CHECK' && a.op === '=='),
+    ).toBe(true);
+    expect(
+      preview.wouldSend.some((a) => a.attribute === 'Mikrotik-Group' && a.attrType === 'REPLY' && a.op === ':='),
+    ).toBe(true);
+  });
+});
+
+describe('Zalpro duration, fixed expiry time, and remaining-days carryover rules', () => {
+  it('validates HH:MM:SS cutoff time and adds durations across units', () => {
+    expect(isValidTimeOfDay('12:00:00')).toBe(true);
+    expect(isValidTimeOfDay('23:59:59')).toBe(true);
+    expect(isValidTimeOfDay('24:00:00')).toBe(false);
+    expect(isValidTimeOfDay('12:00')).toBe(false);
+
+    const start = new Date('2026-01-31T10:00:00.000Z');
+    expect(addDuration(start, 6, 'HOUR').toISOString()).toBe('2026-01-31T16:00:00.000Z');
+    expect(addDuration(start, 2, 'WEEK').toISOString()).toBe('2026-02-14T10:00:00.000Z');
+    expect(addDuration(start, 1, 'MONTH').toISOString()).toBe('2026-02-28T10:00:00.000Z');
+    expect(addDuration(start, 1, 'YEAR').toISOString()).toBe('2027-01-31T10:00:00.000Z');
+  });
+
+  it('adds remaining days only when flag is ON and renewing the same package', () => {
+    const renewAt = new Date('2026-05-10T08:00:00.000Z');
+    const prevEnd = new Date('2026-05-15T14:00:00.000Z'); // 5 days 6 hours remaining
+
+    const samePkgDaily = computeRenewalExpiryWithCarryover({
+      renewAt,
+      durationValue: 1,
+      durationUnit: 'MONTH',
+      addRemainingDays: true,
+      lastActivatedPackageId: 'pkg-5m',
+      renewingPackageId: 'pkg-5m',
+      previousPeriodEnd: prevEnd,
+      fixedExpiryTime: '12:00:00',
+      accountingMode: 'DAILY',
+    });
+    expect(samePkgDaily.carryoverApplied).toBe(true);
+    expect(samePkgDaily.carriedOverDays).toBe(5);
+    expect(samePkgDaily.finalExpiry.toISOString()).toBe('2026-06-15T12:00:00.000Z');
+
+    const samePkgHourly = computeRenewalExpiryWithCarryover({
+      renewAt,
+      durationValue: 1,
+      durationUnit: 'MONTH',
+      addRemainingDays: true,
+      lastActivatedPackageId: 'pkg-5m',
+      renewingPackageId: 'pkg-5m',
+      previousPeriodEnd: prevEnd,
+      accountingMode: 'HOURLY',
+    });
+    expect(samePkgHourly.carriedOverMs).toBe((5 * 24 + 6) * 3_600_000);
+
+    const diffPkg = computeRenewalExpiryWithCarryover({
+      renewAt,
+      durationValue: 1,
+      durationUnit: 'MONTH',
+      addRemainingDays: true,
+      lastActivatedPackageId: 'pkg-4m',
+      renewingPackageId: 'pkg-5m',
+      previousPeriodEnd: prevEnd,
+    });
+    expect(diffPkg.carryoverApplied).toBe(false);
+    expect(diffPkg.carriedOverDays).toBe(0);
+    expect(diffPkg.finalExpiry.toISOString()).toBe('2026-06-10T08:00:00.000Z');
+
+    const disabledFlag = computeRenewalExpiryWithCarryover({
+      renewAt,
+      durationValue: 1,
+      durationUnit: 'MONTH',
+      addRemainingDays: false,
+      lastActivatedPackageId: 'pkg-5m',
+      renewingPackageId: 'pkg-5m',
+      previousPeriodEnd: prevEnd,
+    });
+    expect(disabledFlag.carryoverApplied).toBe(false);
+    expect(disabledFlag.carriedOverDays).toBe(0);
   });
 });
 

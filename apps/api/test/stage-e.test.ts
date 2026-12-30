@@ -412,5 +412,75 @@ describeDb('Stage E — Catalog Foundation (real PostgreSQL + RLS)', () => {
     expect(pkrRes.exactRetailMinor).toBe('1083');
     expect(pkrRes.suggestedCustomerMinor).toBe('1080');
     expect(pkrRes.walletDeductionMinor).toBe('780');
+
+    // Zalpro policy dictionary endpoint & package parity fields round-trip + snapshot freeze
+    const dictRes = (await request(server).get('/v1/policies/dictionary').set('Cookie', ownerCookie).expect(200)).body
+      .data;
+    expect(dictRes.attributes.some((a: { attribute: string }) => a.attribute === 'Simultaneous-Use')).toBe(true);
+    expect(dictRes.operators).toContain(':=');
+
+    const zalproPkg = (
+      await request(server)
+        .post('/v1/packages')
+        .set('Cookie', ownerCookie)
+        .send({
+          name: 'Zalpro 5 Mbps',
+          code: `Z5M-${runId}`,
+          description: '5 Mbps home fiber',
+          serviceType: 'PPPOE',
+          version: {
+            invoiceDescription: 'Techways 5 Mbps Monthly',
+            defaultBillingType: 'PREPAID',
+            autoRenewDefault: false,
+            autoPaymentDefault: true,
+            allowSelfActivation: false,
+            applyToResellers: true,
+            applyMode: 'NEXT_RENEWAL',
+            durationValue: 1,
+            durationUnit: 'MONTH',
+            fixedExpiryEnabled: false,
+            fixedExpiryAccounting: 'DAILY',
+            fixedExpiryTime: '12:00:00',
+            addRemainingDays: true,
+            downloadKbps: 5000,
+            uploadKbps: 5000,
+            bandwidthAllocationEnabled: true,
+            addRemainingVolumes: false,
+            dataQuotaEnabled: true,
+            dataQuotaMb: 1048576,
+            dataQuotaExceedAction: 'THROTTLE',
+            fupDataEnabled: true,
+            fupDataQuotaMb: 1048576,
+            fupDataDownloadKbps: 1000,
+            fupDataUploadKbps: 1000,
+            addRemainingSession: false,
+            sessionQuotaEnabled: false,
+            sessionQuotaExceedAction: 'DISCONNECT',
+            sessionFupEnabled: false,
+            currency: 'USD',
+            standardRetailMinor: 2500,
+            baseCostMinor: 1500,
+            taxFeeRules: [
+              { id: 'fee-1', name: 'Extra Fee', kind: 'FEE', mode: 'PERCENT', rateBps: 200, taxable: false, order: 1 },
+              { id: 'tax-1', name: 'GST/VAT', kind: 'TAX', mode: 'PERCENT', rateBps: 1500, taxable: true, order: 2 },
+            ],
+          },
+        })
+        .expect(201)
+    ).body.data;
+    const zVerId = zalproPkg.versions[0].id;
+    const zPub = (
+      await request(server)
+        .post(`/v1/packages/${zalproPkg.id}/versions/${zVerId}/publish`)
+        .set('Cookie', ownerCookie)
+        .expect(200)
+    ).body.data;
+    expect(zPub.invoiceDescription).toBe('Techways 5 Mbps Monthly');
+    expect(zPub.autoPaymentDefault).toBe(true);
+    expect(zPub.addRemainingDays).toBe(true);
+    expect(zPub.fupDataEnabled).toBe(true);
+    expect(zPub.fupDataDownloadKbps).toBe(1000);
+    expect(zPub.snapshot.fixedExpiryTime).toBe('12:00:00');
+    expect(zPub.snapshot.applyToResellers).toBe(true);
   });
 });

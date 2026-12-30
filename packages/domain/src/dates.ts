@@ -157,3 +157,140 @@ export function latePaymentReanchor(paymentDate: CalendarDate): {
     anchorDay,
   };
 }
+
+export type DurationUnit = 'HOUR' | 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
+
+export function isValidTimeOfDay(value: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value);
+}
+
+/**
+ * Adds a Zalpro-style package duration (value + unit) to a UTC instant.
+ * Month/Year advance on tenant-local calendar semantics when timeZone is provided (or UTC fallback).
+ */
+export function addDuration(startInstant: Date, value: number, unit: DurationUnit): Date {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`Duration value must be a positive integer (got ${value}).`);
+  }
+  switch (unit) {
+    case 'HOUR':
+      return addHours(startInstant, value);
+    case 'DAY':
+      return addDays(startInstant, value);
+    case 'WEEK':
+      return addDays(startInstant, value * 7);
+    case 'MONTH': {
+      const target = nextRollingAnchorDate(
+        {
+          year: startInstant.getUTCFullYear(),
+          month: startInstant.getUTCMonth() + 1,
+          day: startInstant.getUTCDate(),
+        },
+        startInstant.getUTCDate(),
+        value,
+      );
+      return new Date(
+        Date.UTC(
+          target.year,
+          target.month - 1,
+          target.day,
+          startInstant.getUTCHours(),
+          startInstant.getUTCMinutes(),
+          startInstant.getUTCSeconds(),
+          startInstant.getUTCMilliseconds(),
+        ),
+      );
+    }
+    case 'YEAR': {
+      const target = nextRollingAnchorDate(
+        {
+          year: startInstant.getUTCFullYear(),
+          month: startInstant.getUTCMonth() + 1,
+          day: startInstant.getUTCDate(),
+        },
+        startInstant.getUTCDate(),
+        value * 12,
+      );
+      return new Date(
+        Date.UTC(
+          target.year,
+          target.month - 1,
+          target.day,
+          startInstant.getUTCHours(),
+          startInstant.getUTCMinutes(),
+          startInstant.getUTCSeconds(),
+          startInstant.getUTCMilliseconds(),
+        ),
+      );
+    }
+  }
+}
+
+/**
+ * Computes the renewed expiry instant with Zalpro's "Add Remaining Days" rule:
+ * leftover time from the current active period is added ONLY when:
+ *   1. `addRemainingDays` is enabled on the renewing package version, AND
+ *   2. the subscriber's last activated package matches the renewing package, AND
+ *   3. `previousPeriodEnd` is still in the future relative to `renewAt`.
+ */
+export function computeRenewalExpiryWithCarryover(input: {
+  renewAt: Date;
+  durationValue: number;
+  durationUnit: DurationUnit;
+  addRemainingDays: boolean;
+  lastActivatedPackageId: string | null;
+  renewingPackageId: string;
+  previousPeriodEnd: Date | null;
+  fixedExpiryTime?: string | null;
+  accountingMode?: 'DAILY' | 'HOURLY' | null;
+}): {
+  readonly baseExpiry: Date;
+  readonly finalExpiry: Date;
+  readonly carriedOverMs: number;
+  readonly carriedOverDays: number;
+  readonly carryoverApplied: boolean;
+} {
+  const baseExpiry = addDuration(input.renewAt, input.durationValue, input.durationUnit);
+  const samePackage =
+    input.lastActivatedPackageId !== null && input.lastActivatedPackageId === input.renewingPackageId;
+  const remainingMs =
+    input.previousPeriodEnd && input.previousPeriodEnd.getTime() > input.renewAt.getTime()
+      ? input.previousPeriodEnd.getTime() - input.renewAt.getTime()
+      : 0;
+
+  let carriedOverMs = 0;
+  let carryoverApplied = false;
+  if (input.addRemainingDays && samePackage && remainingMs > 0) {
+    carryoverApplied = true;
+    if (input.accountingMode === 'HOURLY') {
+      carriedOverMs = Math.floor(remainingMs / 3_600_000) * 3_600_000;
+    } else {
+      carriedOverMs = Math.floor(remainingMs / 86_400_000) * 86_400_000;
+    }
+  }
+
+  let finalExpiry = new Date(baseExpiry.getTime() + carriedOverMs);
+
+  if (input.fixedExpiryTime && isValidTimeOfDay(input.fixedExpiryTime)) {
+    const [hh, mm, ss] = input.fixedExpiryTime.split(':').map(Number);
+    finalExpiry = new Date(
+      Date.UTC(
+        finalExpiry.getUTCFullYear(),
+        finalExpiry.getUTCMonth(),
+        finalExpiry.getUTCDate(),
+        hh,
+        mm,
+        ss,
+        0,
+      ),
+    );
+  }
+
+  return {
+    baseExpiry,
+    finalExpiry,
+    carriedOverMs,
+    carriedOverDays: Math.floor(carriedOverMs / 86_400_000),
+    carryoverApplied,
+  };
+}

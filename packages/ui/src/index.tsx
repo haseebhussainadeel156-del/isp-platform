@@ -147,11 +147,13 @@ export function Tabs({
 export function Modal({
   open,
   title,
+  wide = false,
   onClose,
   children,
 }: {
   open: boolean;
   title: string;
+  wide?: boolean;
   onClose: () => void;
   children: React.ReactNode;
 }) {
@@ -168,7 +170,7 @@ export function Modal({
   return (
     <div className="isp-modal-backdrop" onClick={onClose}>
       <div
-        className="isp-modal"
+        className={`isp-modal${wide ? ' isp-modal-wide' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

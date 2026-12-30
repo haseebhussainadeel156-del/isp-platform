@@ -11,8 +11,10 @@ import {
   buildPeriodKey,
   buildRenewalIdempotencyKey,
   computeProratedActivation,
+  computeRenewalExpiryWithCarryover,
   customDaysExpiry,
   nextRollingAnchorDate,
+  type DurationUnit,
   normalizeEmail,
   normalizeIdentityNumber,
   normalizePhone,
@@ -1457,8 +1459,32 @@ export class SubscribersService {
       const periodStart = input.periodStartIso
         ? new Date(input.periodStartIso)
         : svc.currentPeriodEnd ?? new Date();
+      const snap = (svc.packageSnapshot ?? {}) as Record<string, unknown>;
       let periodEnd: Date;
-      if (svc.billingCycleType === 'CALENDAR_MONTH' && input.days === 30) {
+      if (Boolean(snap.addRemainingDays) && input.periodStartIso && svc.currentPeriodEnd && svc.currentPeriodEnd > periodStart) {
+        const res = computeRenewalExpiryWithCarryover({
+          renewAt: periodStart,
+          durationValue: typeof snap.durationValue === 'number' && snap.durationValue >= 1 ? snap.durationValue : input.days,
+          durationUnit:
+            snap.durationUnit === 'HOUR' ||
+            snap.durationUnit === 'DAY' ||
+            snap.durationUnit === 'WEEK' ||
+            snap.durationUnit === 'MONTH' ||
+            snap.durationUnit === 'YEAR'
+              ? (snap.durationUnit as DurationUnit)
+              : 'DAY',
+          addRemainingDays: true,
+          lastActivatedPackageId: svc.packageId,
+          renewingPackageId: svc.packageId,
+          previousPeriodEnd: svc.currentPeriodEnd,
+          fixedExpiryTime: typeof snap.fixedExpiryTime === 'string' ? snap.fixedExpiryTime : null,
+          accountingMode:
+            snap.fixedExpiryAccounting === 'HOURLY' || snap.fixedExpiryAccounting === 'DAILY'
+              ? snap.fixedExpiryAccounting
+              : null,
+        });
+        periodEnd = res.finalExpiry;
+      } else if (svc.billingCycleType === 'CALENDAR_MONTH' && input.days === 30) {
         const startCal = toCalendarDate(periodStart, 'UTC');
         const anchor = svc.anchorDay ?? startCal.day;
         const nextCal = nextRollingAnchorDate(startCal, anchor, 1);

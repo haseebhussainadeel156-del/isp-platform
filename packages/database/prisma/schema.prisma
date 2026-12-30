@@ -451,6 +451,19 @@ enum BillingCycleType {
   FIXED_DATE_EXPIRY
 }
 
+enum DurationUnit {
+  HOUR
+  DAY
+  WEEK
+  MONTH
+  YEAR
+}
+
+enum ExpiryAccountingMode {
+  DAILY
+  HOURLY
+}
+
 enum QuotaExhaustionBehavior {
   THROTTLE
   DISCONNECT
@@ -588,9 +601,10 @@ model RadiusPolicyVersion {
   createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant          Tenant           @relation(fields: [tenantId], references: [id])
-  policy          RadiusPolicy     @relation(fields: [policyId], references: [id], onDelete: Cascade)
-  packageVersions PackageVersion[]
+  tenant             Tenant           @relation(fields: [tenantId], references: [id])
+  policy             RadiusPolicy     @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  packageVersions    PackageVersion[] @relation("PackageRadiusPolicy")
+  fupPackageVersions PackageVersion[] @relation("PackageFupPolicy")
 
   @@unique([policyId, versionNumber])
   @@index([tenantId])
@@ -663,6 +677,18 @@ model PackageVersion {
   renewalLimit               Int?                    @map("renewal_limit")
   trialEligible              Boolean                 @default(false) @map("trial_eligible")
   graceDays                  Int                     @default(0) @map("grace_days")
+  invoiceDescription         String?                 @map("invoice_description")
+  defaultBillingType         BillingType             @default(PREPAID) @map("default_billing_type")
+  autoRenewDefault           Boolean                 @default(false) @map("auto_renew_default")
+  autoPaymentDefault         Boolean                 @default(false) @map("auto_payment_default")
+  allowSelfActivation        Boolean                 @default(false) @map("allow_self_activation")
+  applyToResellers           Boolean                 @default(false) @map("apply_to_resellers")
+  durationValue              Int                     @default(1) @map("duration_value")
+  durationUnit               DurationUnit            @default(MONTH) @map("duration_unit")
+  fixedExpiryEnabled         Boolean                 @default(false) @map("fixed_expiry_enabled")
+  fixedExpiryAccounting      ExpiryAccountingMode?   @map("fixed_expiry_accounting")
+  fixedExpiryTime            String?                 @map("fixed_expiry_time")
+  addRemainingDays           Boolean                 @default(false) @map("add_remaining_days")
   downloadKbps               Int                     @map("download_kbps")
   uploadKbps                 Int                     @map("upload_kbps")
   burstDownloadKbps          Int?                    @map("burst_download_kbps")
@@ -671,11 +697,26 @@ model PackageVersion {
   burstThresholdUploadKbps   Int?                    @map("burst_threshold_upload_kbps")
   burstTimeSeconds           Int?                    @map("burst_time_seconds")
   priority                   Int                     @default(8)
+  bandwidthAllocationEnabled Boolean                 @default(false) @map("bandwidth_allocation_enabled")
+  addRemainingVolumes        Boolean                 @default(false) @map("add_remaining_volumes")
+  dataQuotaEnabled           Boolean                 @default(false) @map("data_quota_enabled")
   dataQuotaMb                BigInt?                 @map("data_quota_mb")
+  dataQuotaExceedAction      QuotaExhaustionBehavior @default(DISCONNECT) @map("data_quota_exceed_action")
+  fupDataEnabled             Boolean                 @default(false) @map("fup_data_enabled")
+  fupDataQuotaMb             BigInt?                 @map("fup_data_quota_mb")
+  fupDataDownloadKbps        Int?                    @map("fup_data_download_kbps")
+  fupDataUploadKbps          Int?                    @map("fup_data_upload_kbps")
+  addRemainingSession        Boolean                 @default(false) @map("add_remaining_session")
+  sessionQuotaEnabled        Boolean                 @default(false) @map("session_quota_enabled")
   sessionTimeQuotaMinutes    Int?                    @map("session_time_quota_minutes")
+  sessionQuotaExceedAction   QuotaExhaustionBehavior @default(DISCONNECT) @map("session_quota_exceed_action")
+  sessionFupEnabled          Boolean                 @default(false) @map("session_fup_enabled")
+  sessionFupDownloadKbps     Int?                    @map("session_fup_download_kbps")
+  sessionFupUploadKbps       Int?                    @map("session_fup_upload_kbps")
   quotaExhaustionBehavior    QuotaExhaustionBehavior @default(THROTTLE) @map("quota_exhaustion_behavior")
   expiredBehavior            ExpiredBehavior         @default(RESTRICT) @map("expired_behavior")
   radiusPolicyVersionId      String?                 @map("radius_policy_version_id") @db.Uuid
+  fupRadiusPolicyVersionId   String?                 @map("fup_radius_policy_version_id") @db.Uuid
   currency                   String                  @default("USD")
   standardRetailMinor        BigInt                  @map("standard_retail_minor")
   baseCostMinor              BigInt                  @default(0) @map("base_cost_minor")
@@ -692,9 +733,10 @@ model PackageVersion {
   createdAt                  DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                  DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant              Tenant               @relation(fields: [tenantId], references: [id])
-  package             Package              @relation(fields: [packageId], references: [id], onDelete: Cascade)
-  radiusPolicyVersion RadiusPolicyVersion? @relation(fields: [radiusPolicyVersionId], references: [id], onDelete: Restrict)
+  tenant                 Tenant               @relation(fields: [tenantId], references: [id])
+  package                Package              @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  radiusPolicyVersion    RadiusPolicyVersion? @relation("PackageRadiusPolicy", fields: [radiusPolicyVersionId], references: [id], onDelete: Restrict)
+  fupRadiusPolicyVersion RadiusPolicyVersion? @relation("PackageFupPolicy", fields: [fupRadiusPolicyVersionId], references: [id], onDelete: Restrict)
 
   @@unique([packageId, versionNumber])
   @@index([tenantId])
@@ -1531,6 +1573,7 @@ model Subscription {
   currentPeriodEnd   DateTime           @map("current_period_end") @db.Timestamptz(6)
   nextBillingDate    DateTime           @map("next_billing_date") @db.Date
   autoRenew          Boolean            @default(false) @map("auto_renew")
+  autoPay            Boolean            @default(false) @map("auto_pay")
   graceDays          Int                @default(3) @map("grace_days")
   status             SubscriptionStatus @default(ACTIVE)
   createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)

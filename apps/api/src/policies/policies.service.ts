@@ -23,6 +23,8 @@ export const radiusExtraAttributeSchema = z.object({
   attribute: z.string().trim().min(1).max(120),
   value: z.string().trim().min(1).max(255),
   vendor: z.string().trim().min(1).max(80).optional(),
+  attrType: z.enum(['CHECK', 'REPLY']).optional(),
+  op: z.enum([':=', '=', '+=', '==', '!=', '>=', '<=', '=~']).optional(),
 });
 
 export const radiusPolicySpecSchema = z.object({
@@ -33,6 +35,8 @@ export const radiusPolicySpecSchema = z.object({
   burstThresholdDownloadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
   burstThresholdUploadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
   burstTimeSeconds: z.number().int().min(1).max(3600).nullable().optional(),
+  burstTimeUploadSeconds: z.number().int().min(1).max(3600).nullable().optional(),
+  burstTimeDownloadSeconds: z.number().int().min(1).max(3600).nullable().optional(),
   priority: z.number().int().min(1).max(8).nullable().optional(),
   addressList: z.string().trim().min(1).max(80).nullable().optional(),
   ipv4Pool: z.string().trim().min(1).max(80).nullable().optional(),

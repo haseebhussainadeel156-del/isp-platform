@@ -51,7 +51,8 @@ export const createSubscriptionSchema = z.object({
   cycleDays: z.number().int().min(1).max(365).optional(),
   monthlyPriceMinor: z.coerce.bigint().min(0n).optional(),
   graceDays: z.number().int().min(0).max(90).default(3),
-  autoRenew: z.boolean().default(false),
+  autoRenew: z.boolean().optional(),
+  autoPay: z.boolean().optional(),
 });
 
 export const createInvoiceSchema = z.object({
@@ -217,6 +218,12 @@ export class BillingService {
         periodEnd = customDaysExpiry(periodStart, input.cycleDays ?? 30);
       }
 
+      const snap = (svc.packageSnapshot ?? {}) as Record<string, unknown>;
+      const resolvedAutoRenew =
+        input.autoRenew !== undefined ? input.autoRenew : Boolean(snap.autoRenewDefault ?? false);
+      const resolvedAutoPay =
+        input.autoPay !== undefined ? input.autoPay : Boolean(snap.autoPaymentDefault ?? false);
+
       const sub = await tx.subscription.create({
         data: {
           tenantId: auth.tenantId!,
@@ -233,7 +240,8 @@ export class BillingService {
           currentPeriodStart: periodStart,
           currentPeriodEnd: periodEnd,
           nextBillingDate: periodEnd,
-          autoRenew: input.autoRenew,
+          autoRenew: resolvedAutoRenew,
+          autoPay: resolvedAutoPay,
           graceDays: input.graceDays,
           status: 'ACTIVE',
         },

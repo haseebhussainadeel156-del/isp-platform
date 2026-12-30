@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { RADIUS_ATTRIBUTE_OPS, RADIUS_DICTIONARY } from '@isp/domain';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
@@ -26,6 +27,18 @@ export class PoliciesController {
   @ApiOperation({ summary: 'List vendor-neutral RADIUS policies' })
   list(@CurrentAuth() auth: AuthContext) {
     return this.policies.list(auth);
+  }
+
+  @Get('dictionary')
+  @RequirePermission('catalog.policy.read')
+  @ApiOperation({ summary: 'Get known RADIUS dictionary attributes and supported operators' })
+  dictionary() {
+    return {
+      data: {
+        attributes: RADIUS_DICTIONARY,
+        operators: RADIUS_ATTRIBUTE_OPS,
+      },
+    };
   }
 
   @Get(':id')

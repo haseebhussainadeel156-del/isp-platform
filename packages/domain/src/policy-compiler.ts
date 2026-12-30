@@ -9,11 +9,49 @@
 import { canonicalJson } from './canonical';
 
 export type RadiusTargetVendor = 'GENERIC_RFC' | 'MIKROTIK_STUB';
+export type RadiusAttributeType = 'CHECK' | 'REPLY';
+export type RadiusAttributeOp = ':=' | '=' | '+=' | '==' | '!=' | '>=' | '<=' | '=~';
+
+export const RADIUS_ATTRIBUTE_OPS: readonly RadiusAttributeOp[] = [':=', '=', '+=', '==', '!=', '>=', '<=', '=~'];
+
+export interface RadiusDictionaryEntry {
+  readonly attribute: string;
+  readonly vendor: string;
+  readonly defaultAttrType: RadiusAttributeType;
+  readonly defaultOp: RadiusAttributeOp;
+  readonly hint: string;
+}
+
+/** Known dictionary allow-list for stub validation & UI selector. Anything outside emits a warning. */
+export const RADIUS_DICTIONARY: readonly RadiusDictionaryEntry[] = [
+  { attribute: 'Mikrotik-Rate-Limit', vendor: 'MikroTik', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'rx/tx [brx/btx trx/ttx btUp/btDown prio]' },
+  { attribute: 'Mikrotik-Address-List', vendor: 'MikroTik', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Firewall address list name' },
+  { attribute: 'Mikrotik-Group', vendor: 'MikroTik', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'RouterOS local user/profile group' },
+  { attribute: 'Mikrotik-Total-Limit', vendor: 'MikroTik', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Total bytes quota limit' },
+  { attribute: 'Simultaneous-Use', vendor: 'FreeRADIUS', defaultAttrType: 'CHECK', defaultOp: ':=', hint: 'Max concurrent sessions (e.g. 1)' },
+  { attribute: 'Session-Timeout', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Session timeout in seconds' },
+  { attribute: 'Idle-Timeout', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Idle timeout in seconds' },
+  { attribute: 'Framed-Pool', vendor: 'RFC-2869', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'IPv4 address pool name' },
+  { attribute: 'Framed-IP-Address', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Static IPv4 address' },
+  { attribute: 'Framed-IPv6-Pool', vendor: 'RFC-6911', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'IPv6 address pool name' },
+  { attribute: 'Delegated-IPv6-Prefix-Pool', vendor: 'RFC-6911', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'IPv6 PD prefix pool' },
+  { attribute: 'Tunnel-Type', vendor: 'RFC-2868', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'e.g. VLAN' },
+  { attribute: 'Tunnel-Medium-Type', vendor: 'RFC-2868', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'e.g. IEEE-802' },
+  { attribute: 'Tunnel-Private-Group-Id', vendor: 'RFC-2868', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'VLAN ID (1..4094)' },
+  { attribute: 'Service-Type', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'e.g. Framed-User' },
+  { attribute: 'Reply-Message', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Human-readable reply text' },
+  { attribute: 'Filter-Id', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Filter/ACL identifier' },
+  { attribute: 'Class', vendor: 'RFC-2865', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'Accounting/policy tag' },
+  { attribute: 'DNS-Server', vendor: 'PREVIEW', defaultAttrType: 'REPLY', defaultOp: ':=', hint: 'DNS server IP' },
+  { attribute: 'NAS-Port-Type', vendor: 'RFC-2865', defaultAttrType: 'CHECK', defaultOp: '==', hint: 'Allowed NAS port type' },
+];
 
 export interface RadiusExtraAttribute {
   readonly attribute: string;
   readonly value: string;
   readonly vendor?: string;
+  readonly attrType?: RadiusAttributeType;
+  readonly op?: RadiusAttributeOp;
 }
 
 export interface RadiusPolicySpec {
@@ -24,6 +62,8 @@ export interface RadiusPolicySpec {
   readonly burstThresholdDownloadKbps?: number | null;
   readonly burstThresholdUploadKbps?: number | null;
   readonly burstTimeSeconds?: number | null;
+  readonly burstTimeUploadSeconds?: number | null;
+  readonly burstTimeDownloadSeconds?: number | null;
   readonly priority?: number | null;
   readonly addressList?: string | null;
   readonly ipv4Pool?: string | null;
@@ -46,6 +86,8 @@ export interface RadiusPolicySpec {
 
 export interface CompiledRadiusAttribute {
   readonly vendor: string;
+  readonly attrType: RadiusAttributeType;
+  readonly op: RadiusAttributeOp;
   readonly attribute: string;
   readonly value: string;
   readonly source: string;
@@ -66,29 +108,9 @@ export interface RadiusCompilePreview {
   readonly specChecksum: string;
 }
 
-/** Known dictionary allow-list for stub validation. Anything outside emits a warning. */
-const KNOWN_DICTIONARY_ATTRIBUTES = new Set([
-  'Session-Timeout',
-  'Idle-Timeout',
-  'Simultaneous-Use',
-  'Framed-Pool',
-  'Framed-IP-Address',
-  'Framed-IPv6-Pool',
-  'Delegated-IPv6-Prefix-Pool',
-  'Tunnel-Type',
-  'Tunnel-Medium-Type',
-  'Tunnel-Private-Group-Id',
-  'Service-Type',
-  'Reply-Message',
-  'Filter-Id',
-  'Class',
-  'Mikrotik-Rate-Limit',
-  'Mikrotik-Address-List',
-  'Mikrotik-Group',
-  'Mikrotik-Total-Limit',
-  'DNS-Server',
-  'NAS-Port-Type',
-]);
+const KNOWN_DICTIONARY_MAP = new Map<string, RadiusDictionaryEntry>(
+  RADIUS_DICTIONARY.map((entry) => [entry.attribute, entry]),
+);
 
 /** Fast, deterministic pure-JS FNV-1a + length checksum for preview/spec matching without Node crypto. */
 export function computeSpecChecksum(canonical: string): string {
@@ -120,7 +142,9 @@ function formatMikrotikRateLimit(spec: RadiusPolicySpec): string {
     const btx = formatKbps(spec.burstDownloadKbps ?? spec.downloadKbps);
     const trx = formatKbps(spec.burstThresholdUploadKbps ?? spec.uploadKbps);
     const ttx = formatKbps(spec.burstThresholdDownloadKbps ?? spec.downloadKbps);
-    const bt = `${spec.burstTimeSeconds ?? 10}/${spec.burstTimeSeconds ?? 10}`;
+    const btUp = spec.burstTimeUploadSeconds ?? spec.burstTimeSeconds ?? 10;
+    const btDown = spec.burstTimeDownloadSeconds ?? spec.burstTimeSeconds ?? 10;
+    const bt = `${btUp}/${btDown}`;
     const prio = spec.priority ?? 8;
     return `${base} ${brx}/${btx} ${trx}/${ttx} ${bt} ${prio}`;
   }
@@ -142,6 +166,8 @@ export function compileRadiusPolicyPreview(
   if (targetVendor === 'MIKROTIK_STUB') {
     wouldSend.push({
       vendor: 'MikroTik',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Mikrotik-Rate-Limit',
       value: formatMikrotikRateLimit(spec),
       source: 'rates/burst/priority',
@@ -159,6 +185,8 @@ export function compileRadiusPolicyPreview(
     if (targetVendor === 'MIKROTIK_STUB') {
       wouldSend.push({
         vendor: 'MikroTik',
+        attrType: 'REPLY',
+        op: ':=',
         attribute: 'Mikrotik-Address-List',
         value: spec.addressList,
         source: 'addressList',
@@ -175,17 +203,19 @@ export function compileRadiusPolicyPreview(
 
   // IPv4 / IPv6
   if (spec.staticIpv4) {
-    wouldSend.push({ vendor: 'RFC-2865', attribute: 'Framed-IP-Address', value: spec.staticIpv4, source: 'staticIpv4' });
+    wouldSend.push({ vendor: 'RFC-2865', attrType: 'REPLY', op: ':=', attribute: 'Framed-IP-Address', value: spec.staticIpv4, source: 'staticIpv4' });
   }
   if (spec.ipv4Pool) {
-    wouldSend.push({ vendor: 'RFC-2869', attribute: 'Framed-Pool', value: spec.ipv4Pool, source: 'ipv4Pool' });
+    wouldSend.push({ vendor: 'RFC-2869', attrType: 'REPLY', op: ':=', attribute: 'Framed-Pool', value: spec.ipv4Pool, source: 'ipv4Pool' });
   }
   if (spec.ipv6PrefixPool) {
-    wouldSend.push({ vendor: 'RFC-6911', attribute: 'Framed-IPv6-Pool', value: spec.ipv6PrefixPool, source: 'ipv6PrefixPool' });
+    wouldSend.push({ vendor: 'RFC-6911', attrType: 'REPLY', op: ':=', attribute: 'Framed-IPv6-Pool', value: spec.ipv6PrefixPool, source: 'ipv6PrefixPool' });
   }
   if (spec.delegatedIpv6PrefixPool) {
     wouldSend.push({
       vendor: 'RFC-6911',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Delegated-IPv6-Prefix-Pool',
       value: spec.delegatedIpv6PrefixPool,
       source: 'delegatedIpv6PrefixPool',
@@ -194,10 +224,12 @@ export function compileRadiusPolicyPreview(
 
   // VLAN
   if (spec.vlanId !== undefined && spec.vlanId !== null) {
-    wouldSend.push({ vendor: 'RFC-2868', attribute: 'Tunnel-Type', value: 'VLAN', source: 'vlanId' });
-    wouldSend.push({ vendor: 'RFC-2868', attribute: 'Tunnel-Medium-Type', value: 'IEEE-802', source: 'vlanId' });
+    wouldSend.push({ vendor: 'RFC-2868', attrType: 'REPLY', op: ':=', attribute: 'Tunnel-Type', value: 'VLAN', source: 'vlanId' });
+    wouldSend.push({ vendor: 'RFC-2868', attrType: 'REPLY', op: ':=', attribute: 'Tunnel-Medium-Type', value: 'IEEE-802', source: 'vlanId' });
     wouldSend.push({
       vendor: 'RFC-2868',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Tunnel-Private-Group-Id',
       value: String(spec.vlanId),
       source: 'vlanId',
@@ -223,7 +255,7 @@ export function compileRadiusPolicyPreview(
   }
   if (spec.dnsServers && spec.dnsServers.length > 0) {
     for (const dns of spec.dnsServers) {
-      wouldSend.push({ vendor: 'PREVIEW', attribute: 'DNS-Server', value: dns, source: 'dnsServers' });
+      wouldSend.push({ vendor: 'PREVIEW', attrType: 'REPLY', op: ':=', attribute: 'DNS-Server', value: dns, source: 'dnsServers' });
     }
     warnings.push({
       code: 'DNS_VENDOR_MAPPING_STUB',
@@ -237,6 +269,8 @@ export function compileRadiusPolicyPreview(
   if (spec.sessionTimeoutSeconds !== undefined && spec.sessionTimeoutSeconds !== null) {
     wouldSend.push({
       vendor: 'RFC-2865',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Session-Timeout',
       value: String(spec.sessionTimeoutSeconds),
       source: 'sessionTimeoutSeconds',
@@ -245,6 +279,8 @@ export function compileRadiusPolicyPreview(
   if (spec.idleTimeoutSeconds !== undefined && spec.idleTimeoutSeconds !== null) {
     wouldSend.push({
       vendor: 'RFC-2865',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Idle-Timeout',
       value: String(spec.idleTimeoutSeconds),
       source: 'idleTimeoutSeconds',
@@ -253,6 +289,8 @@ export function compileRadiusPolicyPreview(
   if (spec.simultaneousSessions !== undefined && spec.simultaneousSessions !== null) {
     wouldSend.push({
       vendor: 'FreeRADIUS',
+      attrType: 'CHECK',
+      op: ':=',
       attribute: 'Simultaneous-Use',
       value: String(spec.simultaneousSessions),
       source: 'simultaneousSessions',
@@ -261,6 +299,8 @@ export function compileRadiusPolicyPreview(
   if (spec.allowedService) {
     wouldSend.push({
       vendor: 'RFC-2865',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Service-Type',
       value: spec.allowedService,
       source: 'allowedService',
@@ -271,6 +311,8 @@ export function compileRadiusPolicyPreview(
   if (spec.quotaProfile) {
     wouldSend.push({
       vendor: 'PREVIEW',
+      attrType: 'REPLY',
+      op: ':=',
       attribute: 'Class',
       value: `quota:${spec.quotaProfile}`,
       source: 'quotaProfile',
@@ -296,14 +338,16 @@ export function compileRadiusPolicyPreview(
   // Advanced extra dictionary attributes — NEVER silently dropped!
   if (spec.extraAttributes && spec.extraAttributes.length > 0) {
     for (const extra of spec.extraAttributes) {
-      const known = KNOWN_DICTIONARY_ATTRIBUTES.has(extra.attribute);
+      const dictEntry = KNOWN_DICTIONARY_MAP.get(extra.attribute);
       wouldSend.push({
-        vendor: extra.vendor ?? (known ? 'DICTIONARY' : 'UNKNOWN'),
+        vendor: extra.vendor ?? dictEntry?.vendor ?? 'UNKNOWN',
+        attrType: extra.attrType ?? dictEntry?.defaultAttrType ?? 'REPLY',
+        op: extra.op ?? dictEntry?.defaultOp ?? ':=',
         attribute: extra.attribute,
         value: extra.value,
         source: 'extraAttributes',
       });
-      if (!known) {
+      if (!dictEntry) {
         warnings.push({
           code: 'UNKNOWN_DICTIONARY_ATTRIBUTE',
           severity: 'WARNING',

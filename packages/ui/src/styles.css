@@ -273,6 +273,62 @@ a:focus-visible {
   padding: 20px;
 }
 
+.isp-modal-wide {
+  max-width: 920px;
+}
+
+.isp-form-section {
+  border: 1px solid var(--isp-border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: var(--isp-surface-subtle);
+}
+
+.isp-form-section-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--isp-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.isp-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--isp-text);
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.isp-info-box {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+.isp-textarea {
+  width: 100%;
+  border: 1px solid var(--isp-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+  color: var(--isp-text);
+  background: var(--isp-surface);
+  font-family: var(--isp-font);
+  resize: vertical;
+}
+
 .isp-toast-stack {
   position: fixed;
   right: 16px;

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { writeAudit } from '@isp/audit';
 import type { Prisma } from '@isp/database';
-import { validateTaxFeeRules, type TaxFeeRule } from '@isp/domain';
+import { isValidTimeOfDay, validateTaxFeeRules, type TaxFeeRule } from '@isp/domain';
 import { enqueueEvent } from '@isp/queue';
 import type { AuthContext } from '../common/auth-context';
 import { Errors } from '../common/errors';
@@ -32,6 +32,23 @@ export const packageVersionInputSchema = z.object({
   renewalLimit: z.number().int().min(1).max(1000).nullable().optional(),
   trialEligible: z.boolean().default(false),
   graceDays: z.number().int().min(0).max(90).default(0),
+  invoiceDescription: z.string().trim().max(500).nullable().optional(),
+  defaultBillingType: z.enum(['PREPAID', 'POSTPAID']).default('PREPAID'),
+  autoRenewDefault: z.boolean().default(false),
+  autoPaymentDefault: z.boolean().default(false),
+  allowSelfActivation: z.boolean().default(false),
+  applyToResellers: z.boolean().default(false),
+  durationValue: z.number().int().min(1).max(3650).default(1),
+  durationUnit: z.enum(['HOUR', 'DAY', 'WEEK', 'MONTH', 'YEAR']).default('MONTH'),
+  fixedExpiryEnabled: z.boolean().default(false),
+  fixedExpiryAccounting: z.enum(['DAILY', 'HOURLY']).nullable().optional(),
+  fixedExpiryTime: z
+    .string()
+    .trim()
+    .refine(isValidTimeOfDay, 'Use 24-hour HH:MM:SS format (e.g. 12:00:00).')
+    .nullable()
+    .optional(),
+  addRemainingDays: z.boolean().default(false),
   downloadKbps: z.number().int().min(64).max(100_000_000),
   uploadKbps: z.number().int().min(64).max(100_000_000),
   burstDownloadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
@@ -40,11 +57,26 @@ export const packageVersionInputSchema = z.object({
   burstThresholdUploadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
   burstTimeSeconds: z.number().int().min(1).max(3600).nullable().optional(),
   priority: z.number().int().min(1).max(8).default(8),
+  bandwidthAllocationEnabled: z.boolean().default(false),
+  addRemainingVolumes: z.boolean().default(false),
+  dataQuotaEnabled: z.boolean().default(false),
   dataQuotaMb: z.coerce.bigint().min(0n).nullable().optional(),
+  dataQuotaExceedAction: z.enum(['THROTTLE', 'DISCONNECT', 'REDIRECT', 'NOTIFY_ONLY']).default('DISCONNECT'),
+  fupDataEnabled: z.boolean().default(false),
+  fupDataQuotaMb: z.coerce.bigint().min(0n).nullable().optional(),
+  fupDataDownloadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
+  fupDataUploadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
+  addRemainingSession: z.boolean().default(false),
+  sessionQuotaEnabled: z.boolean().default(false),
   sessionTimeQuotaMinutes: z.number().int().min(0).max(10_000_000).nullable().optional(),
+  sessionQuotaExceedAction: z.enum(['THROTTLE', 'DISCONNECT', 'REDIRECT', 'NOTIFY_ONLY']).default('DISCONNECT'),
+  sessionFupEnabled: z.boolean().default(false),
+  sessionFupDownloadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
+  sessionFupUploadKbps: z.number().int().min(64).max(100_000_000).nullable().optional(),
   quotaExhaustionBehavior: z.enum(['THROTTLE', 'DISCONNECT', 'REDIRECT', 'NOTIFY_ONLY']).default('THROTTLE'),
   expiredBehavior: z.enum(['RESTRICT', 'DISCONNECT', 'REDIRECT']).default('RESTRICT'),
   radiusPolicyVersionId: z.string().uuid().nullable().optional(),
+  fupRadiusPolicyVersionId: z.string().uuid().nullable().optional(),
   currency: z.string().trim().regex(/^[A-Z]{3}$/, 'Use a 3-letter uppercase ISO currency code.').default('USD'),
   standardRetailMinor: z.coerce.bigint().min(0n),
   baseCostMinor: z.coerce.bigint().min(0n).default(0n),
@@ -99,6 +131,18 @@ type PackageVersionRow = {
   renewalLimit: number | null;
   trialEligible: boolean;
   graceDays: number;
+  invoiceDescription: string | null;
+  defaultBillingType: string;
+  autoRenewDefault: boolean;
+  autoPaymentDefault: boolean;
+  allowSelfActivation: boolean;
+  applyToResellers: boolean;
+  durationValue: number;
+  durationUnit: string;
+  fixedExpiryEnabled: boolean;
+  fixedExpiryAccounting: string | null;
+  fixedExpiryTime: string | null;
+  addRemainingDays: boolean;
   downloadKbps: number;
   uploadKbps: number;
   burstDownloadKbps: number | null;
@@ -107,11 +151,26 @@ type PackageVersionRow = {
   burstThresholdUploadKbps: number | null;
   burstTimeSeconds: number | null;
   priority: number;
+  bandwidthAllocationEnabled: boolean;
+  addRemainingVolumes: boolean;
+  dataQuotaEnabled: boolean;
   dataQuotaMb: bigint | null;
+  dataQuotaExceedAction: string;
+  fupDataEnabled: boolean;
+  fupDataQuotaMb: bigint | null;
+  fupDataDownloadKbps: number | null;
+  fupDataUploadKbps: number | null;
+  addRemainingSession: boolean;
+  sessionQuotaEnabled: boolean;
   sessionTimeQuotaMinutes: number | null;
+  sessionQuotaExceedAction: string;
+  sessionFupEnabled: boolean;
+  sessionFupDownloadKbps: number | null;
+  sessionFupUploadKbps: number | null;
   quotaExhaustionBehavior: string;
   expiredBehavior: string;
   radiusPolicyVersionId: string | null;
+  fupRadiusPolicyVersionId: string | null;
   currency: string;
   standardRetailMinor: bigint;
   baseCostMinor: bigint;
@@ -142,6 +201,18 @@ function serializeVersion(v: PackageVersionRow) {
     renewalLimit: v.renewalLimit,
     trialEligible: v.trialEligible,
     graceDays: v.graceDays,
+    invoiceDescription: v.invoiceDescription,
+    defaultBillingType: v.defaultBillingType,
+    autoRenewDefault: v.autoRenewDefault,
+    autoPaymentDefault: v.autoPaymentDefault,
+    allowSelfActivation: v.allowSelfActivation,
+    applyToResellers: v.applyToResellers,
+    durationValue: v.durationValue,
+    durationUnit: v.durationUnit,
+    fixedExpiryEnabled: v.fixedExpiryEnabled,
+    fixedExpiryAccounting: v.fixedExpiryAccounting,
+    fixedExpiryTime: v.fixedExpiryTime,
+    addRemainingDays: v.addRemainingDays,
     downloadKbps: v.downloadKbps,
     uploadKbps: v.uploadKbps,
     burstDownloadKbps: v.burstDownloadKbps,
@@ -150,11 +221,26 @@ function serializeVersion(v: PackageVersionRow) {
     burstThresholdUploadKbps: v.burstThresholdUploadKbps,
     burstTimeSeconds: v.burstTimeSeconds,
     priority: v.priority,
+    bandwidthAllocationEnabled: v.bandwidthAllocationEnabled,
+    addRemainingVolumes: v.addRemainingVolumes,
+    dataQuotaEnabled: v.dataQuotaEnabled,
     dataQuotaMb: v.dataQuotaMb !== null ? v.dataQuotaMb.toString() : null,
+    dataQuotaExceedAction: v.dataQuotaExceedAction,
+    fupDataEnabled: v.fupDataEnabled,
+    fupDataQuotaMb: v.fupDataQuotaMb !== null ? v.fupDataQuotaMb.toString() : null,
+    fupDataDownloadKbps: v.fupDataDownloadKbps,
+    fupDataUploadKbps: v.fupDataUploadKbps,
+    addRemainingSession: v.addRemainingSession,
+    sessionQuotaEnabled: v.sessionQuotaEnabled,
     sessionTimeQuotaMinutes: v.sessionTimeQuotaMinutes,
+    sessionQuotaExceedAction: v.sessionQuotaExceedAction,
+    sessionFupEnabled: v.sessionFupEnabled,
+    sessionFupDownloadKbps: v.sessionFupDownloadKbps,
+    sessionFupUploadKbps: v.sessionFupUploadKbps,
     quotaExhaustionBehavior: v.quotaExhaustionBehavior,
     expiredBehavior: v.expiredBehavior,
     radiusPolicyVersionId: v.radiusPolicyVersionId,
+    fupRadiusPolicyVersionId: v.fupRadiusPolicyVersionId,
     currency: v.currency,
     standardRetailMinor: v.standardRetailMinor.toString(),
     baseCostMinor: v.baseCostMinor.toString(),
@@ -203,6 +289,7 @@ export class PackagesService {
     tenantId: string,
     input: {
       radiusPolicyVersionId?: string | null;
+      fupRadiusPolicyVersionId?: string | null;
       eligibleBranchIds?: string[];
       eligibleAreaIds?: string[];
       taxFeeRules?: TaxFeeRule[];
@@ -221,6 +308,15 @@ export class PackagesService {
       });
       if (!pv) {
         throw Errors.badRequest('POLICY_VERSION_NOT_FOUND', 'Referenced RADIUS policy version does not exist or is not published.');
+      }
+    }
+    if (input.fupRadiusPolicyVersionId) {
+      const fpv = await tx.radiusPolicyVersion.findFirst({
+        where: { id: input.fupRadiusPolicyVersionId, tenantId, state: 'PUBLISHED' },
+        select: { id: true },
+      });
+      if (!fpv) {
+        throw Errors.badRequest('FUP_POLICY_VERSION_NOT_FOUND', 'Referenced FUP RADIUS policy version does not exist or is not published.');
       }
     }
     if (input.eligibleBranchIds && input.eligibleBranchIds.length > 0) {
@@ -312,6 +408,7 @@ export class PackagesService {
       const created = await this.db.withTenant(auth.tenantId!, async (tx) => {
         await this.validateReferences(tx, auth.tenantId!, {
           radiusPolicyVersionId: input.version.radiusPolicyVersionId,
+          fupRadiusPolicyVersionId: input.version.fupRadiusPolicyVersionId,
           eligibleBranchIds: input.version.eligibleBranchIds,
           eligibleAreaIds: input.version.eligibleAreaIds,
           taxFeeRules: input.version.taxFeeRules,
@@ -340,6 +437,18 @@ export class PackagesService {
                 renewalLimit: input.version.renewalLimit ?? null,
                 trialEligible: input.version.trialEligible,
                 graceDays: input.version.graceDays,
+                invoiceDescription: input.version.invoiceDescription ?? null,
+                defaultBillingType: input.version.defaultBillingType,
+                autoRenewDefault: input.version.autoRenewDefault,
+                autoPaymentDefault: input.version.autoPaymentDefault,
+                allowSelfActivation: input.version.allowSelfActivation,
+                applyToResellers: input.version.applyToResellers,
+                durationValue: input.version.durationValue,
+                durationUnit: input.version.durationUnit,
+                fixedExpiryEnabled: input.version.fixedExpiryEnabled,
+                fixedExpiryAccounting: input.version.fixedExpiryAccounting ?? null,
+                fixedExpiryTime: input.version.fixedExpiryTime ?? null,
+                addRemainingDays: input.version.addRemainingDays,
                 downloadKbps: input.version.downloadKbps,
                 uploadKbps: input.version.uploadKbps,
                 burstDownloadKbps: input.version.burstDownloadKbps ?? null,
@@ -348,11 +457,26 @@ export class PackagesService {
                 burstThresholdUploadKbps: input.version.burstThresholdUploadKbps ?? null,
                 burstTimeSeconds: input.version.burstTimeSeconds ?? null,
                 priority: input.version.priority,
+                bandwidthAllocationEnabled: input.version.bandwidthAllocationEnabled,
+                addRemainingVolumes: input.version.addRemainingVolumes,
+                dataQuotaEnabled: input.version.dataQuotaEnabled,
                 dataQuotaMb: input.version.dataQuotaMb ?? null,
+                dataQuotaExceedAction: input.version.dataQuotaExceedAction,
+                fupDataEnabled: input.version.fupDataEnabled,
+                fupDataQuotaMb: input.version.fupDataQuotaMb ?? null,
+                fupDataDownloadKbps: input.version.fupDataDownloadKbps ?? null,
+                fupDataUploadKbps: input.version.fupDataUploadKbps ?? null,
+                addRemainingSession: input.version.addRemainingSession,
+                sessionQuotaEnabled: input.version.sessionQuotaEnabled,
                 sessionTimeQuotaMinutes: input.version.sessionTimeQuotaMinutes ?? null,
+                sessionQuotaExceedAction: input.version.sessionQuotaExceedAction,
+                sessionFupEnabled: input.version.sessionFupEnabled,
+                sessionFupDownloadKbps: input.version.sessionFupDownloadKbps ?? null,
+                sessionFupUploadKbps: input.version.sessionFupUploadKbps ?? null,
                 quotaExhaustionBehavior: input.version.quotaExhaustionBehavior,
                 expiredBehavior: input.version.expiredBehavior,
                 radiusPolicyVersionId: input.version.radiusPolicyVersionId ?? null,
+                fupRadiusPolicyVersionId: input.version.fupRadiusPolicyVersionId ?? null,
                 currency: input.version.currency,
                 standardRetailMinor: input.version.standardRetailMinor,
                 baseCostMinor: input.version.baseCostMinor,
@@ -497,6 +621,10 @@ export class PackagesService {
       await this.validateReferences(tx, auth.tenantId!, {
         radiusPolicyVersionId:
           input.radiusPolicyVersionId !== undefined ? input.radiusPolicyVersionId : base.radiusPolicyVersionId,
+        fupRadiusPolicyVersionId:
+          input.fupRadiusPolicyVersionId !== undefined
+            ? input.fupRadiusPolicyVersionId
+            : base.fupRadiusPolicyVersionId,
         eligibleBranchIds: mergedBranchIds,
         eligibleAreaIds: mergedAreaIds,
         taxFeeRules: mergedTaxFee,
@@ -517,6 +645,20 @@ export class PackagesService {
           renewalLimit: input.renewalLimit !== undefined ? input.renewalLimit : base.renewalLimit,
           trialEligible: input.trialEligible ?? base.trialEligible,
           graceDays: input.graceDays ?? base.graceDays,
+          invoiceDescription:
+            input.invoiceDescription !== undefined ? input.invoiceDescription : base.invoiceDescription,
+          defaultBillingType: input.defaultBillingType ?? base.defaultBillingType,
+          autoRenewDefault: input.autoRenewDefault ?? base.autoRenewDefault,
+          autoPaymentDefault: input.autoPaymentDefault ?? base.autoPaymentDefault,
+          allowSelfActivation: input.allowSelfActivation ?? base.allowSelfActivation,
+          applyToResellers: input.applyToResellers ?? base.applyToResellers,
+          durationValue: input.durationValue ?? base.durationValue,
+          durationUnit: input.durationUnit ?? base.durationUnit,
+          fixedExpiryEnabled: input.fixedExpiryEnabled ?? base.fixedExpiryEnabled,
+          fixedExpiryAccounting:
+            input.fixedExpiryAccounting !== undefined ? input.fixedExpiryAccounting : base.fixedExpiryAccounting,
+          fixedExpiryTime: input.fixedExpiryTime !== undefined ? input.fixedExpiryTime : base.fixedExpiryTime,
+          addRemainingDays: input.addRemainingDays ?? base.addRemainingDays,
           downloadKbps: input.downloadKbps ?? base.downloadKbps,
           uploadKbps: input.uploadKbps ?? base.uploadKbps,
           burstDownloadKbps:
@@ -533,15 +675,37 @@ export class PackagesService {
           burstTimeSeconds:
             input.burstTimeSeconds !== undefined ? input.burstTimeSeconds : base.burstTimeSeconds,
           priority: input.priority ?? base.priority,
+          bandwidthAllocationEnabled: input.bandwidthAllocationEnabled ?? base.bandwidthAllocationEnabled,
+          addRemainingVolumes: input.addRemainingVolumes ?? base.addRemainingVolumes,
+          dataQuotaEnabled: input.dataQuotaEnabled ?? base.dataQuotaEnabled,
           dataQuotaMb: input.dataQuotaMb !== undefined ? input.dataQuotaMb : base.dataQuotaMb,
+          dataQuotaExceedAction: input.dataQuotaExceedAction ?? base.dataQuotaExceedAction,
+          fupDataEnabled: input.fupDataEnabled ?? base.fupDataEnabled,
+          fupDataQuotaMb: input.fupDataQuotaMb !== undefined ? input.fupDataQuotaMb : base.fupDataQuotaMb,
+          fupDataDownloadKbps:
+            input.fupDataDownloadKbps !== undefined ? input.fupDataDownloadKbps : base.fupDataDownloadKbps,
+          fupDataUploadKbps:
+            input.fupDataUploadKbps !== undefined ? input.fupDataUploadKbps : base.fupDataUploadKbps,
+          addRemainingSession: input.addRemainingSession ?? base.addRemainingSession,
+          sessionQuotaEnabled: input.sessionQuotaEnabled ?? base.sessionQuotaEnabled,
           sessionTimeQuotaMinutes:
             input.sessionTimeQuotaMinutes !== undefined
               ? input.sessionTimeQuotaMinutes
               : base.sessionTimeQuotaMinutes,
+          sessionQuotaExceedAction: input.sessionQuotaExceedAction ?? base.sessionQuotaExceedAction,
+          sessionFupEnabled: input.sessionFupEnabled ?? base.sessionFupEnabled,
+          sessionFupDownloadKbps:
+            input.sessionFupDownloadKbps !== undefined ? input.sessionFupDownloadKbps : base.sessionFupDownloadKbps,
+          sessionFupUploadKbps:
+            input.sessionFupUploadKbps !== undefined ? input.sessionFupUploadKbps : base.sessionFupUploadKbps,
           quotaExhaustionBehavior: input.quotaExhaustionBehavior ?? base.quotaExhaustionBehavior,
           expiredBehavior: input.expiredBehavior ?? base.expiredBehavior,
           radiusPolicyVersionId:
             input.radiusPolicyVersionId !== undefined ? input.radiusPolicyVersionId : base.radiusPolicyVersionId,
+          fupRadiusPolicyVersionId:
+            input.fupRadiusPolicyVersionId !== undefined
+              ? input.fupRadiusPolicyVersionId
+              : base.fupRadiusPolicyVersionId,
           currency: input.currency ?? base.currency,
           standardRetailMinor: input.standardRetailMinor ?? base.standardRetailMinor,
           baseCostMinor: input.baseCostMinor ?? base.baseCostMinor,
@@ -606,6 +770,7 @@ export class PackagesService {
 
       await this.validateReferences(tx, auth.tenantId!, {
         radiusPolicyVersionId: input.radiusPolicyVersionId,
+        fupRadiusPolicyVersionId: input.fupRadiusPolicyVersionId,
         eligibleBranchIds: input.eligibleBranchIds,
         eligibleAreaIds: input.eligibleAreaIds,
         taxFeeRules: input.taxFeeRules,
@@ -622,6 +787,20 @@ export class PackagesService {
           ...(input.renewalLimit !== undefined ? { renewalLimit: input.renewalLimit } : {}),
           ...(input.trialEligible !== undefined ? { trialEligible: input.trialEligible } : {}),
           ...(input.graceDays !== undefined ? { graceDays: input.graceDays } : {}),
+          ...(input.invoiceDescription !== undefined ? { invoiceDescription: input.invoiceDescription } : {}),
+          ...(input.defaultBillingType !== undefined ? { defaultBillingType: input.defaultBillingType } : {}),
+          ...(input.autoRenewDefault !== undefined ? { autoRenewDefault: input.autoRenewDefault } : {}),
+          ...(input.autoPaymentDefault !== undefined ? { autoPaymentDefault: input.autoPaymentDefault } : {}),
+          ...(input.allowSelfActivation !== undefined ? { allowSelfActivation: input.allowSelfActivation } : {}),
+          ...(input.applyToResellers !== undefined ? { applyToResellers: input.applyToResellers } : {}),
+          ...(input.durationValue !== undefined ? { durationValue: input.durationValue } : {}),
+          ...(input.durationUnit !== undefined ? { durationUnit: input.durationUnit } : {}),
+          ...(input.fixedExpiryEnabled !== undefined ? { fixedExpiryEnabled: input.fixedExpiryEnabled } : {}),
+          ...(input.fixedExpiryAccounting !== undefined
+            ? { fixedExpiryAccounting: input.fixedExpiryAccounting }
+            : {}),
+          ...(input.fixedExpiryTime !== undefined ? { fixedExpiryTime: input.fixedExpiryTime } : {}),
+          ...(input.addRemainingDays !== undefined ? { addRemainingDays: input.addRemainingDays } : {}),
           ...(input.downloadKbps !== undefined ? { downloadKbps: input.downloadKbps } : {}),
           ...(input.uploadKbps !== undefined ? { uploadKbps: input.uploadKbps } : {}),
           ...(input.burstDownloadKbps !== undefined ? { burstDownloadKbps: input.burstDownloadKbps } : {}),
@@ -634,16 +813,41 @@ export class PackagesService {
             : {}),
           ...(input.burstTimeSeconds !== undefined ? { burstTimeSeconds: input.burstTimeSeconds } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
+          ...(input.bandwidthAllocationEnabled !== undefined
+            ? { bandwidthAllocationEnabled: input.bandwidthAllocationEnabled }
+            : {}),
+          ...(input.addRemainingVolumes !== undefined ? { addRemainingVolumes: input.addRemainingVolumes } : {}),
+          ...(input.dataQuotaEnabled !== undefined ? { dataQuotaEnabled: input.dataQuotaEnabled } : {}),
           ...(input.dataQuotaMb !== undefined ? { dataQuotaMb: input.dataQuotaMb } : {}),
+          ...(input.dataQuotaExceedAction !== undefined
+            ? { dataQuotaExceedAction: input.dataQuotaExceedAction }
+            : {}),
+          ...(input.fupDataEnabled !== undefined ? { fupDataEnabled: input.fupDataEnabled } : {}),
+          ...(input.fupDataQuotaMb !== undefined ? { fupDataQuotaMb: input.fupDataQuotaMb } : {}),
+          ...(input.fupDataDownloadKbps !== undefined ? { fupDataDownloadKbps: input.fupDataDownloadKbps } : {}),
+          ...(input.fupDataUploadKbps !== undefined ? { fupDataUploadKbps: input.fupDataUploadKbps } : {}),
+          ...(input.addRemainingSession !== undefined ? { addRemainingSession: input.addRemainingSession } : {}),
+          ...(input.sessionQuotaEnabled !== undefined ? { sessionQuotaEnabled: input.sessionQuotaEnabled } : {}),
           ...(input.sessionTimeQuotaMinutes !== undefined
             ? { sessionTimeQuotaMinutes: input.sessionTimeQuotaMinutes }
             : {}),
+          ...(input.sessionQuotaExceedAction !== undefined
+            ? { sessionQuotaExceedAction: input.sessionQuotaExceedAction }
+            : {}),
+          ...(input.sessionFupEnabled !== undefined ? { sessionFupEnabled: input.sessionFupEnabled } : {}),
+          ...(input.sessionFupDownloadKbps !== undefined
+            ? { sessionFupDownloadKbps: input.sessionFupDownloadKbps }
+            : {}),
+          ...(input.sessionFupUploadKbps !== undefined ? { sessionFupUploadKbps: input.sessionFupUploadKbps } : {}),
           ...(input.quotaExhaustionBehavior !== undefined
             ? { quotaExhaustionBehavior: input.quotaExhaustionBehavior }
             : {}),
           ...(input.expiredBehavior !== undefined ? { expiredBehavior: input.expiredBehavior } : {}),
           ...(input.radiusPolicyVersionId !== undefined
             ? { radiusPolicyVersionId: input.radiusPolicyVersionId }
+            : {}),
+          ...(input.fupRadiusPolicyVersionId !== undefined
+            ? { fupRadiusPolicyVersionId: input.fupRadiusPolicyVersionId }
             : {}),
           ...(input.currency !== undefined ? { currency: input.currency } : {}),
           ...(input.standardRetailMinor !== undefined
@@ -720,6 +924,18 @@ export class PackagesService {
         renewalLimit: version.renewalLimit,
         trialEligible: version.trialEligible,
         graceDays: version.graceDays,
+        invoiceDescription: version.invoiceDescription,
+        defaultBillingType: version.defaultBillingType,
+        autoRenewDefault: version.autoRenewDefault,
+        autoPaymentDefault: version.autoPaymentDefault,
+        allowSelfActivation: version.allowSelfActivation,
+        applyToResellers: version.applyToResellers,
+        durationValue: version.durationValue,
+        durationUnit: version.durationUnit,
+        fixedExpiryEnabled: version.fixedExpiryEnabled,
+        fixedExpiryAccounting: version.fixedExpiryAccounting,
+        fixedExpiryTime: version.fixedExpiryTime,
+        addRemainingDays: version.addRemainingDays,
         downloadKbps: version.downloadKbps,
         uploadKbps: version.uploadKbps,
         burstDownloadKbps: version.burstDownloadKbps,
@@ -728,11 +944,26 @@ export class PackagesService {
         burstThresholdUploadKbps: version.burstThresholdUploadKbps,
         burstTimeSeconds: version.burstTimeSeconds,
         priority: version.priority,
+        bandwidthAllocationEnabled: version.bandwidthAllocationEnabled,
+        addRemainingVolumes: version.addRemainingVolumes,
+        dataQuotaEnabled: version.dataQuotaEnabled,
         dataQuotaMb: version.dataQuotaMb !== null ? version.dataQuotaMb.toString() : null,
+        dataQuotaExceedAction: version.dataQuotaExceedAction,
+        fupDataEnabled: version.fupDataEnabled,
+        fupDataQuotaMb: version.fupDataQuotaMb !== null ? version.fupDataQuotaMb.toString() : null,
+        fupDataDownloadKbps: version.fupDataDownloadKbps,
+        fupDataUploadKbps: version.fupDataUploadKbps,
+        addRemainingSession: version.addRemainingSession,
+        sessionQuotaEnabled: version.sessionQuotaEnabled,
         sessionTimeQuotaMinutes: version.sessionTimeQuotaMinutes,
+        sessionQuotaExceedAction: version.sessionQuotaExceedAction,
+        sessionFupEnabled: version.sessionFupEnabled,
+        sessionFupDownloadKbps: version.sessionFupDownloadKbps,
+        sessionFupUploadKbps: version.sessionFupUploadKbps,
         quotaExhaustionBehavior: version.quotaExhaustionBehavior,
         expiredBehavior: version.expiredBehavior,
         radiusPolicyVersionId: version.radiusPolicyVersionId,
+        fupRadiusPolicyVersionId: version.fupRadiusPolicyVersionId,
         eligibleBranchIds: version.eligibleBranchIds,
         eligibleAreaIds: version.eligibleAreaIds,
         currency: version.currency,
@@ -790,6 +1021,7 @@ export class PackagesService {
           versionId: published.id,
           versionNumber: published.versionNumber,
           applyMode: published.applyMode,
+          applyToResellers: published.applyToResellers,
         },
       });
 
