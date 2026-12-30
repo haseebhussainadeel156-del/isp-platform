@@ -1282,6 +1282,14 @@ model Partner {
   membershipId    String?       @map("membership_id") @db.Uuid
   contactEmail    String?       @map("contact_email")
   contactPhone    String?       @map("contact_phone")
+  secondaryPhone  String?       @map("secondary_phone")
+  companyName     String?       @map("company_name")
+  ownerName       String?       @map("owner_name")
+  identityNumber  String?       @map("identity_number")
+  taxNumber       String?       @map("tax_number")
+  city            String?
+  address         String?
+  notes           String?
   createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 

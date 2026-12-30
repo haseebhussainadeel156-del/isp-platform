@@ -16,6 +16,13 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   const [switcherOpen, setSwitcherOpen] = React.useState(false);
   const [switchTenantId, setSwitchTenantId] = React.useState('');
   const [switchReason, setSwitchReason] = React.useState('');
+  const [partnersExpanded, setPartnersExpanded] = React.useState(false);
+
+  React.useEffect(() => {
+    if (pathname === '/partners' || pathname.startsWith('/partners/')) {
+      setPartnersExpanded(true);
+    }
+  }, [pathname]);
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
@@ -50,7 +57,12 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   const perms = new Set(me.permissions);
   const inTenant = Boolean(me.context.tenantId);
 
-  const navItems: Array<{ href: string; label: string; show: boolean }> = [
+  const navItems: Array<{
+    href: string;
+    label: string;
+    show: boolean;
+    children?: Array<{ href: string; label: string }>;
+  }> = [
     { href: '/dashboard', label: t.nav.dashboard, show: true },
     { href: '/platform', label: t.nav.platform, show: me.context.isPlatformOwner },
     { href: '/branches', label: t.nav.branches, show: inTenant && perms.has('organization.branch.read') },
@@ -59,7 +71,18 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
     { href: '/policies', label: t.nav.policies, show: inTenant && perms.has('catalog.policy.read') },
     { href: '/subscribers', label: t.nav.subscribers, show: inTenant && perms.has('subscriber.subscriber.read') },
     { href: '/search', label: t.nav.search, show: inTenant && perms.has('subscriber.subscriber.read') },
-    { href: '/partners', label: t.nav.partners, show: inTenant && perms.has('partner.partner.read') },
+    {
+      href: '/partners',
+      label: t.nav.partners,
+      show: inTenant && perms.has('partner.partner.read'),
+      children: [
+        { href: '/partners', label: 'All Partners' },
+        { href: '/partners?tab=FRANCHISE', label: 'Franchises' },
+        { href: '/partners?tab=DEALER', label: 'Dealers' },
+        { href: '/partners?tab=SUB_DEALER', label: 'Sub-Dealers' },
+        { href: '/partners?tab=TREE', label: 'Hierarchy Tree' },
+      ],
+    },
     { href: '/billing', label: t.nav.billing, show: inTenant && perms.has('billing.invoice.read') },
     { href: '/payments', label: t.nav.payments, show: inTenant && perms.has('billing.payment.read') },
     { href: '/ledger', label: t.nav.ledger, show: inTenant && perms.has('finance.journal.read') },
@@ -122,6 +145,35 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
           .map((item) => {
             const active =
               pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(`${item.href}/`));
+            if (item.children && item.children.length > 0) {
+              const isOpen = partnersExpanded || active;
+              return (
+                <div key={item.href}>
+                  <button
+                    type="button"
+                    className={`isp-nav-group-btn${active ? ' isp-nav-link-active' : ''}`}
+                    aria-expanded={isOpen}
+                    onClick={() => setPartnersExpanded((prev) => !prev)}
+                  >
+                    <span>{item.label}</span>
+                    <span style={{ fontSize: 11 }}>{isOpen ? '▾' : '▸'}</span>
+                  </button>
+                  {isOpen ? (
+                    <div className="isp-nav-sublist">
+                      {item.children.map((sub) => (
+                        <Link
+                          key={sub.href}
+                          href={sub.href}
+                          className={`isp-nav-sublink${pathname === sub.href ? ' isp-nav-sublink-active' : ''}`}
+                        >
+                          {sub.label}
+                        </Link>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            }
             return (
               <Link key={item.href} href={item.href} className={`isp-nav-link${active ? ' isp-nav-link-active' : ''}`}>
                 {item.label}

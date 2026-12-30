@@ -49,6 +49,16 @@ export const createPartnerSchema = z.object({
   membershipId: z.string().uuid().nullable().optional(),
   contactEmail: z.string().trim().email().nullable().optional().or(z.literal('')),
   contactPhone: z.string().trim().max(40).nullable().optional(),
+  secondaryPhone: z.string().trim().max(40).nullable().optional(),
+  companyName: z.string().trim().max(160).nullable().optional(),
+  ownerName: z.string().trim().max(120).nullable().optional(),
+  identityNumber: z.string().trim().max(60).nullable().optional(),
+  taxNumber: z.string().trim().max(60).nullable().optional(),
+  city: z.string().trim().max(80).nullable().optional(),
+  address: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  status: z.enum(['ACTIVE', 'SUSPENDED', 'INACTIVE']).optional(),
+  iouCapMinor: z.coerce.bigint().min(0n).optional(),
   /** Defaults to the ISP workspace's `tenant.currency` setting when omitted. */
   currency: z.string().trim().regex(/^[A-Z]{3}$/).optional(),
 });
@@ -61,6 +71,14 @@ export const updatePartnerSchema = z
     membershipId: z.string().uuid().nullable().optional(),
     contactEmail: z.string().trim().email().nullable().optional().or(z.literal('')),
     contactPhone: z.string().trim().max(40).nullable().optional(),
+    secondaryPhone: z.string().trim().max(40).nullable().optional(),
+    companyName: z.string().trim().max(160).nullable().optional(),
+    ownerName: z.string().trim().max(120).nullable().optional(),
+    identityNumber: z.string().trim().max(60).nullable().optional(),
+    taxNumber: z.string().trim().max(60).nullable().optional(),
+    city: z.string().trim().max(80).nullable().optional(),
+    address: z.string().trim().max(500).nullable().optional(),
+    notes: z.string().trim().max(1000).nullable().optional(),
     iouCapMinor: z.coerce.bigint().min(0n).optional(),
     /** Rejected for resellers: lineage is immutable to resellers (WS-PRO-001). */
     parentPartnerId: z.string().uuid().nullable().optional(),
@@ -94,6 +112,14 @@ function toPartnerDto(p: {
   membershipId: string | null;
   contactEmail: string | null;
   contactPhone: string | null;
+  secondaryPhone: string | null;
+  companyName: string | null;
+  ownerName: string | null;
+  identityNumber: string | null;
+  taxNumber: string | null;
+  city: string | null;
+  address: string | null;
+  notes: string | null;
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -108,6 +134,14 @@ function toPartnerDto(p: {
     membershipId: p.membershipId,
     contactEmail: p.contactEmail,
     contactPhone: p.contactPhone,
+    secondaryPhone: p.secondaryPhone,
+    companyName: p.companyName,
+    ownerName: p.ownerName,
+    identityNumber: p.identityNumber,
+    taxNumber: p.taxNumber,
+    city: p.city,
+    address: p.address,
+    notes: p.notes,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
@@ -423,14 +457,24 @@ export class PartnersService {
             tier: input.tier,
             code: input.code.toUpperCase(),
             name: input.name,
+            ...(input.status ? { status: input.status } : {}),
             branchId: auth.branchId ?? input.branchId ?? null,
             membershipId: input.membershipId ?? null,
             contactEmail: input.contactEmail === '' ? null : (input.contactEmail ?? null),
             contactPhone: input.contactPhone ?? null,
+            secondaryPhone: input.secondaryPhone ?? null,
+            companyName: input.companyName ?? null,
+            ownerName: input.ownerName ?? null,
+            identityNumber: input.identityNumber ?? null,
+            taxNumber: input.taxNumber ?? null,
+            city: input.city ?? null,
+            address: input.address ?? null,
+            notes: input.notes ?? null,
             wallet: {
               create: {
                 tenantId: auth.tenantId!,
                 currency: walletCurrency,
+                ...(input.iouCapMinor !== undefined ? { iouCapMinor: input.iouCapMinor } : {}),
               },
             },
           },
@@ -508,6 +552,14 @@ export class PartnersService {
             ? { contactEmail: input.contactEmail === '' ? null : input.contactEmail }
             : {}),
           ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone } : {}),
+          ...(input.secondaryPhone !== undefined ? { secondaryPhone: input.secondaryPhone } : {}),
+          ...(input.companyName !== undefined ? { companyName: input.companyName } : {}),
+          ...(input.ownerName !== undefined ? { ownerName: input.ownerName } : {}),
+          ...(input.identityNumber !== undefined ? { identityNumber: input.identityNumber } : {}),
+          ...(input.taxNumber !== undefined ? { taxNumber: input.taxNumber } : {}),
+          ...(input.city !== undefined ? { city: input.city } : {}),
+          ...(input.address !== undefined ? { address: input.address } : {}),
+          ...(input.notes !== undefined ? { notes: input.notes } : {}),
         },
       });
       if (input.iouCapMinor !== undefined && before.wallet) {

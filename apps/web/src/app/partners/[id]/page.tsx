@@ -6,22 +6,13 @@ import { useParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
+import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
-interface PartnerProfile {
-  id: string;
-  parentPartnerId: string | null;
-  tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
-  code: string;
-  name: string;
-  status: 'ACTIVE' | 'SUSPENDED' | 'INACTIVE';
-  branchId: string | null;
+interface PartnerProfile extends PartnerFormData {
   branch: { id: string; name: string; code: string } | null;
-  membershipId: string | null;
   membership: { id: string; name: string; email: string } | null;
-  contactEmail: string | null;
-  contactPhone: string | null;
   createdAt: string;
   updatedAt: string;
   subscriberCount: number;
@@ -96,17 +87,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const allPartnersQuery = useQuery({
     queryKey: ['partners'],
-    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
-  });
-  const branchesQuery = useQuery({
-    queryKey: ['branches', 'for-partner-profile'],
-    enabled: canReadBranches && tab === 'overview',
-    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/branches', { limit: 100 })).data,
-  });
-  const staffQuery = useQuery({
-    queryKey: ['staff', 'for-partner-profile'],
-    enabled: canReadStaff && tab === 'overview',
-    queryFn: async () => (await api.get<{ data: Array<{ membershipId: string; name: string; email: string }> }>('/staff', { limit: 100 })).data,
+    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: PartnerTier }> }>('/partners')).data,
   });
   const subsQuery = useQuery({
     queryKey: ['partners', 'subscribers', id],
@@ -167,14 +148,8 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       (await api.get<{ data: Array<{ id: string; createdAt: string; actorType: string; action: string; outcome: string; metadata: unknown }> }>('/audit', { resourceId: id, limit: 50 })).data,
   });
 
-  // Overview edit state
-  const [editName, setEditName] = React.useState('');
-  const [editStatus, setEditStatus] = React.useState<'ACTIVE' | 'SUSPENDED' | 'INACTIVE'>('ACTIVE');
-  const [editBranchId, setEditBranchId] = React.useState('');
-  const [editMembershipId, setEditMembershipId] = React.useState('');
-  const [editEmail, setEditEmail] = React.useState('');
-  const [editPhone, setEditPhone] = React.useState('');
-  const [editIouCap, setEditIouCap] = React.useState('0');
+  // Edit partner modal (strictly separated from read-only Overview view)
+  const [editModalOpen, setEditModalOpen] = React.useState(false);
 
   // Create child downline modal
   const [childOpen, setChildOpen] = React.useState(false);
@@ -209,18 +184,6 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const [taxComponents, setTaxComponents] = React.useState<TaxComponent[]>([]);
 
   React.useEffect(() => {
-    if (profileQuery.data) {
-      setEditName(profileQuery.data.name);
-      setEditStatus(profileQuery.data.status);
-      setEditBranchId(profileQuery.data.branchId ?? '');
-      setEditMembershipId(profileQuery.data.membershipId ?? '');
-      setEditEmail(profileQuery.data.contactEmail ?? '');
-      setEditPhone(profileQuery.data.contactPhone ?? '');
-      setEditIouCap(profileQuery.data.wallet?.iouCapMinor ?? '0');
-    }
-  }, [profileQuery.data]);
-
-  React.useEffect(() => {
     if (taxQuery.data?.override) {
       setTaxReg(taxQuery.data.override.registrationNumber ?? '');
       setTaxExempt(Boolean(taxQuery.data.override.taxExempt));
@@ -244,26 +207,6 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const subscriberCount = p.subscriberCount ?? 0;
   const childTier = p.tier === 'FRANCHISE' ? 'DEALER' : p.tier === 'DEALER' ? 'SUB_DEALER' : null;
   const effectiveCurrency = p.wallet?.currency ?? tenantCurrency;
-
-  async function handleSaveProfile(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await api.patch(`/partners/${id}`, {
-        name: editName.trim(),
-        status: editStatus,
-        branchId: canReadBranches ? editBranchId || null : undefined,
-        membershipId: canReadStaff ? editMembershipId || null : undefined,
-        contactEmail: editEmail.trim() || null,
-        contactPhone: editPhone.trim() || null,
-        iouCapMinor: editIouCap.trim() || '0',
-      });
-      await qc.invalidateQueries({ queryKey: ['partners'] });
-      await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
-      toast.push('Partner profile updated.', 'success');
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
-    }
-  }
 
   async function handleCreateChild(e: React.FormEvent) {
     e.preventDefault();
@@ -404,6 +347,9 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           </div>
           {canUpdate ? (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Button type="button" size="sm" onClick={() => setEditModalOpen(true)}>
+                Edit Partner
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -426,7 +372,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           activeId={tab}
           onChange={setTab}
           items={[
-            { id: 'overview', label: 'Overview & Edit' },
+            { id: 'overview', label: 'Overview' },
             { id: 'downline', label: `Downline (${children.length})` },
             { id: 'subscribers', label: `Subscribers (${subscriberCount})` },
             { id: 'rates', label: 'Package Rates' },
@@ -438,72 +384,138 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       </div>
 
       {tab === 'overview' ? (
-        <Card>
-          <form onSubmit={(e) => void handleSaveProfile(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <Input label="Partner Name" required disabled={!canUpdate} value={editName} onChange={(e) => setEditName(e.target.value)} />
-            <Select
-              label="Status"
-              disabled={!canUpdate}
-              value={editStatus}
-              onChange={(e) => setEditStatus(e.target.value as typeof editStatus)}
-              options={[
-                { value: 'ACTIVE', label: 'Active' },
-                { value: 'SUSPENDED', label: 'Suspended' },
-                { value: 'INACTIVE', label: 'Inactive' },
-              ]}
-            />
-            <Input label="Contact Email" type="email" disabled={!canUpdate} value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
-            <Input label="Contact Phone" disabled={!canUpdate} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
-            {canReadBranches ? (
-              <Select
-                label="Assigned Branch"
-                disabled={!canUpdate}
-                value={editBranchId}
-                onChange={(e) => setEditBranchId(e.target.value)}
-                options={[
-                  { value: '', label: '(All / HQ)' },
-                  ...(branchesQuery.data ?? []).map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
-                ]}
-              />
-            ) : (
-              <Input label="Assigned Branch" disabled value={p.branch ? `${p.branch.name} (${p.branch.code})` : 'All'} />
-            )}
-            {canReadStaff ? (
-              <Select
-                label="Linked Staff Login"
-                disabled={!canUpdate}
-                value={editMembershipId}
-                onChange={(e) => setEditMembershipId(e.target.value)}
-                options={[
-                  { value: '', label: '(No linked staff login)' },
-                  ...(staffQuery.data ?? []).map((s) => ({ value: s.membershipId, label: `${s.name} (${s.email})` })),
-                ]}
-              />
-            ) : (
-              <Input label="Linked Staff Login" disabled value={p.membership ? `${p.membership.name} (${p.membership.email})` : '—'} />
-            )}
-            <Input
-              label={`Wallet IOU Cap (minor units, ${effectiveCurrency})`}
-              type="number"
-              min={0}
-              disabled={!canUpdate}
-              value={editIouCap}
-              onChange={(e) => setEditIouCap(e.target.value)}
-              helperText="0 = uncapped; otherwise limits IOU clawbacks (C-17)"
-            />
-            <div style={{ fontSize: 12, color: 'var(--isp-muted)', alignSelf: 'center' }}>
-              <div>Code: <strong>{p.code}</strong> · Currency: <strong>{effectiveCurrency}</strong></div>
-              <div>Created: {new Date(p.createdAt).toLocaleString()}</div>
-              <div>Updated: {new Date(p.updatedAt).toLocaleString()}</div>
-            </div>
-            {canUpdate ? (
-              <div style={{ gridColumn: '1 / -1', textAlign: 'right' }}>
-                <Button type="submit">Save Profile</Button>
+        <div style={{ display: 'grid', gap: 14 }}>
+          <Card>
+            <h2 style={{ margin: '0 0 12px', fontSize: 15 }}>Business Identity &amp; Hierarchy</h2>
+            <div className="isp-detail-grid">
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Display Name</span>
+                <span className="isp-detail-value"><strong>{p.name}</strong></span>
               </div>
-            ) : null}
-          </form>
-        </Card>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Partner Code</span>
+                <span className="isp-detail-value"><code>{p.code}</code></span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Tier</span>
+                <span className="isp-detail-value">{tierLabel(p.tier)}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Status</span>
+                <span className="isp-detail-value">
+                  <Badge tone={p.status === 'ACTIVE' ? 'success' : 'danger'}>{p.status}</Badge>
+                </span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Legal / Company Name</span>
+                <span className="isp-detail-value">{p.companyName || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Owner / Contact Person</span>
+                <span className="isp-detail-value">{p.ownerName || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">CNIC / National ID / Reg #</span>
+                <span className="isp-detail-value">{p.identityNumber || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Tax / NTN / GST #</span>
+                <span className="isp-detail-value">{p.taxNumber || '—'}</span>
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <h2 style={{ margin: '0 0 12px', fontSize: 15 }}>Contact &amp; Location</h2>
+            <div className="isp-detail-grid">
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Contact Email</span>
+                <span className="isp-detail-value">{p.contactEmail || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Primary Phone</span>
+                <span className="isp-detail-value">{p.contactPhone || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Secondary / WhatsApp</span>
+                <span className="isp-detail-value">{p.secondaryPhone || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">City</span>
+                <span className="isp-detail-value">{p.city || '—'}</span>
+              </div>
+              <div className="isp-detail-item" style={{ gridColumn: '1 / -1' }}>
+                <span className="isp-detail-label">Office / Street Address</span>
+                <span className="isp-detail-value">{p.address || '—'}</span>
+              </div>
+            </div>
+          </Card>
+
+          <Card>
+            <h2 style={{ margin: '0 0 12px', fontSize: 15 }}>Operations &amp; Wallet Summary</h2>
+            <div className="isp-detail-grid">
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Assigned Branch</span>
+                <span className="isp-detail-value">
+                  {p.branch ? `${p.branch.name} (${p.branch.code})` : 'All / HQ'}
+                </span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Linked Staff Login</span>
+                <span className="isp-detail-value">
+                  {p.membership ? `${p.membership.name} (${p.membership.email})` : '—'}
+                </span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Wallet Available</span>
+                <span className="isp-detail-value">
+                  {p.wallet ? `${p.wallet.currency} ${p.wallet.availableBalanceMinor}` : '—'}
+                </span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Wallet IOU Cap</span>
+                <span className="isp-detail-value">
+                  {p.wallet
+                    ? p.wallet.iouCapMinor === '0'
+                      ? 'Uncapped'
+                      : `${p.wallet.currency} ${p.wallet.iouCapMinor}`
+                    : '—'}
+                </span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Created</span>
+                <span className="isp-detail-value">{new Date(p.createdAt).toLocaleString()}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Last Updated</span>
+                <span className="isp-detail-value">{new Date(p.updatedAt).toLocaleString()}</span>
+              </div>
+            </div>
+          </Card>
+
+          {p.notes ? (
+            <Card>
+              <h2 style={{ margin: '0 0 8px', fontSize: 15 }}>Internal Notes</h2>
+              <p style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 14 }}>{p.notes}</p>
+            </Card>
+          ) : null}
+        </div>
       ) : null}
+
+      <PartnerFormModal
+        open={editModalOpen}
+        mode="edit"
+        partner={p}
+        parentOptionsSource={allPartnersQuery.data ?? []}
+        currency={effectiveCurrency}
+        canReadBranches={canReadBranches}
+        canReadStaff={canReadStaff}
+        onClose={() => setEditModalOpen(false)}
+        onSaved={async () => {
+          await qc.invalidateQueries({ queryKey: ['partners'] });
+          await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
+        }}
+      />
 
       {tab === 'downline' ? (
         <div>

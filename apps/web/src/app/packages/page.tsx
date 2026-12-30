@@ -168,16 +168,11 @@ function PackagesContent({
 
   const [showArchived, setShowArchived] = React.useState(false);
   const [modalOpen, setModalOpen] = React.useState(false);
-  const [metaModalPkg, setMetaModalPkg] = React.useState<PackageRow | null>(null);
-  const [metaName, setMetaName] = React.useState('');
-  const [metaDesc, setMetaDesc] = React.useState('');
-  const [metaServiceType, setMetaServiceType] = React.useState('PPPOE');
-  const [metaVisibility, setMetaVisibility] = React.useState('PUBLIC');
-  const [metaEnabled, setMetaEnabled] = React.useState(true);
   const [editingDraft, setEditingDraft] = React.useState<{
     packageId: string;
-    versionId: string;
+    versionId: string | null;
     versionNumber: number;
+    createsNewDraft: boolean;
   } | null>(null);
   const [selectedPkg, setSelectedPkg] = React.useState<PackageRow | null>(null);
   const [enabled, setEnabled] = React.useState(true);
@@ -370,9 +365,14 @@ function PackagesContent({
     setModalOpen(true);
   }
 
-  function openEditDraft(pkg: PackageRow, v: PackageVersionRow) {
+  function openEditDraft(pkg: PackageRow, v: PackageVersionRow, createsNewDraft = false) {
     const unit = pickBestUnit(v.downloadKbps);
-    setEditingDraft({ packageId: pkg.id, versionId: v.id, versionNumber: v.versionNumber });
+    setEditingDraft({
+      packageId: pkg.id,
+      versionId: createsNewDraft ? null : v.id,
+      versionNumber: v.versionNumber,
+      createsNewDraft,
+    });
     setName(pkg.name);
     setCode(pkg.code);
     setDescription(pkg.description ?? '');
@@ -593,10 +593,17 @@ function PackagesContent({
           visibility,
           enabled,
         });
-        await api.patch(`/packages/${editingDraft.packageId}/versions/${editingDraft.versionId}`, version);
+        if (editingDraft.createsNewDraft || !editingDraft.versionId) {
+          const newVer = (
+            await api.post<{ data: PackageVersionRow }>(`/packages/${editingDraft.packageId}/versions`, version)
+          ).data;
+          toast.push(`Package updated and new draft v${newVer.versionNumber} created.`, 'success');
+        } else {
+          await api.patch(`/packages/${editingDraft.packageId}/versions/${editingDraft.versionId}`, version);
+          toast.push(`Package and draft v${editingDraft.versionNumber} saved.`, 'success');
+        }
         const updated = (await api.get<{ data: PackageRow }>(`/packages/${editingDraft.packageId}`)).data;
         setSelectedPkg(updated);
-        toast.push(`Package and draft v${editingDraft.versionNumber} saved.`, 'success');
       } else {
         await api.post('/packages', {
           name,
@@ -641,35 +648,21 @@ function PackagesContent({
     }
   }
 
-  function openEditMeta(pkg: PackageRow) {
-    setMetaModalPkg(pkg);
-    setMetaName(pkg.name);
-    setMetaDesc(pkg.description ?? '');
-    setMetaServiceType(pkg.serviceType);
-    setMetaVisibility(pkg.visibility);
-    setMetaEnabled(pkg.enabled);
-  }
-
-  async function handleSaveMeta(e: React.FormEvent) {
-    e.preventDefault();
-    if (!metaModalPkg) return;
+  async function openEditPackage(pkg: PackageRow) {
     try {
-      await api.patch(`/packages/${metaModalPkg.id}`, {
-        name: metaName,
-        description: strOrNull(metaDesc),
-        serviceType: metaServiceType,
-        visibility: metaVisibility,
-        enabled: metaEnabled,
-      });
-      setMetaModalPkg(null);
-      await refresh();
-      if (selectedPkg?.id === metaModalPkg.id) {
-        const updated = (await api.get<{ data: PackageRow }>(`/packages/${metaModalPkg.id}`)).data;
-        setSelectedPkg(updated);
+      const fullPkg = (await api.get<{ data: PackageRow }>(`/packages/${pkg.id}`)).data;
+      const draft = fullPkg.versions.find((v) => v.state === 'DRAFT');
+      const base =
+        draft ??
+        fullPkg.versions.find((v) => v.id === fullPkg.publishedVersionId) ??
+        fullPkg.versions[0];
+      if (!base) {
+        toast.push('This package has no versions to edit.', 'error');
+        return;
       }
-      toast.push('Package updated.', 'success');
+      openEditDraft(fullPkg, base, !draft);
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not load package details', 'error');
     }
   }
 
@@ -765,7 +758,7 @@ function PackagesContent({
                     Versions
                   </Button>
                   {canUpdate && !p.archivedAt ? (
-                    <Button type="button" size="sm" variant="secondary" onClick={() => openEditMeta(p)}>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => void openEditPackage(p)}>
                       Edit
                     </Button>
                   ) : null}
@@ -878,12 +871,25 @@ function PackagesContent({
         wide
         title={
           editingDraft
-            ? `Edit Draft v${editingDraft.versionNumber} — ${name}`
+            ? editingDraft.createsNewDraft
+              ? `Edit Package — ${name} (creates new Draft from v${editingDraft.versionNumber})`
+              : `Edit Package — ${name} (Draft v${editingDraft.versionNumber})`
             : t.packages.createPackage
         }
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={(e) => void handleSave(e)}>
+          {editingDraft?.createsNewDraft ? (
+            <div className="isp-info-box">
+              This package is currently published. Saving updates package details immediately and creates a{' '}
+              <strong>new Draft version</strong> with your changes so existing subscribers and frozen snapshots stay safe
+              until you publish it.
+            </div>
+          ) : null}
+          <label className="isp-toggle-row">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            Package Enabled (available for new sales)
+          </label>
           {/* 1. Identity & Policy */}
           <div className="isp-form-section">
             <h3 className="isp-form-section-title">1. Policy &amp; Package Details</h3>
@@ -1278,55 +1284,13 @@ function PackagesContent({
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
               {t.common.cancel}
             </Button>
-            <Button type="submit">{editingDraft ? 'Save Draft' : t.common.create}</Button>
-          </div>
-        </form>
-      </Modal>
-      <Modal
-        open={Boolean(metaModalPkg)}
-        title={`Edit Package — ${metaModalPkg?.name ?? ''}`}
-        onClose={() => setMetaModalPkg(null)}
-      >
-        <form onSubmit={(e) => void handleSaveMeta(e)}>
-          <div className="isp-info-box">
-            This updates package details immediately. To change price, speed, expiry, or quota without affecting
-            existing subscribers, open <strong>Versions</strong> and create a <strong>New Draft Version</strong>.
-          </div>
-          <Input label="Name *" required value={metaName} onChange={(e) => setMetaName(e.target.value)} />
-          <Input label="Description" value={metaDesc} onChange={(e) => setMetaDesc(e.target.value)} />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <Select
-              label="Service Type"
-              value={metaServiceType}
-              onChange={(e) => setMetaServiceType(e.target.value)}
-              options={[
-                { value: 'PPPOE', label: 'PPPoE' },
-                { value: 'HOTSPOT', label: 'Hotspot' },
-                { value: 'FTTH', label: 'FTTH' },
-                { value: 'STATIC_IP', label: 'Static IP' },
-                { value: 'DHCP', label: 'DHCP' },
-              ]}
-            />
-            <Select
-              label="Visibility"
-              value={metaVisibility}
-              onChange={(e) => setMetaVisibility(e.target.value)}
-              options={[
-                { value: 'PUBLIC', label: 'Public' },
-                { value: 'INTERNAL', label: 'Internal Only' },
-                { value: 'PARTNER_ONLY', label: 'Partner Only' },
-              ]}
-            />
-          </div>
-          <label className="isp-toggle-row">
-            <input type="checkbox" checked={metaEnabled} onChange={(e) => setMetaEnabled(e.target.checked)} />
-            Package Enabled (available for new sales)
-          </label>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setMetaModalPkg(null)}>
-              {t.common.cancel}
+            <Button type="submit">
+              {editingDraft
+                ? editingDraft.createsNewDraft
+                  ? 'Save as New Draft'
+                  : 'Save Changes'
+                : t.common.create}
             </Button>
-            <Button type="submit">{t.common.save}</Button>
           </div>
         </form>
       </Modal>

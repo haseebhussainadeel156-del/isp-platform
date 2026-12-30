@@ -2,38 +2,40 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, LoadingState, Table, Tabs } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
+import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
 import { t } from '@/lib/i18n';
 
-interface PartnerRow {
-  id: string;
-  parentPartnerId: string | null;
-  tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
-  code: string;
-  name: string;
-  status: string;
-  contactEmail: string | null;
-  contactPhone: string | null;
+interface PartnerRow extends PartnerFormData {
   wallet: {
     currency: string;
     availableBalanceMinor: string;
     pendingBalanceMinor: string;
     heldBalanceMinor: string;
     iouBalanceMinor: string;
+    iouCapMinor?: string;
   } | null;
 }
 
 interface PartnerTreeNode {
   id: string;
-  tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
+  tier: PartnerTier;
   code: string;
   name: string;
   status: string;
   children: PartnerTreeNode[];
+}
+
+type PartnersTab = 'ALL' | 'FRANCHISE' | 'DEALER' | 'SUB_DEALER' | 'TREE';
+
+function normalizeTab(raw: string | null): PartnersTab {
+  if (raw === 'FRANCHISE' || raw === 'DEALER' || raw === 'SUB_DEALER' || raw === 'TREE') return raw;
+  return 'ALL';
 }
 
 function tierLabel(tier: string) {
@@ -45,7 +47,14 @@ function tierLabel(tier: string) {
 
 function TreeBranch({ node, depth = 0 }: { node: PartnerTreeNode; depth?: number }) {
   return (
-    <div style={{ marginLeft: depth * 22, padding: '6px 0', borderLeft: depth > 0 ? '2px solid var(--isp-border)' : 'none', paddingLeft: depth > 0 ? 12 : 0 }}>
+    <div
+      style={{
+        marginLeft: depth * 22,
+        padding: '6px 0',
+        borderLeft: depth > 0 ? '2px solid var(--isp-border)' : 'none',
+        paddingLeft: depth > 0 ? 12 : 0,
+      }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <Link href={`/partners/${node.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
           {node.name}
@@ -67,19 +76,27 @@ function TreeBranch({ node, depth = 0 }: { node: PartnerTreeNode; depth?: number
   );
 }
 
-function PartnersContent({ canCreate }: { canCreate: boolean }) {
+function PartnersContent({
+  canCreate,
+  canUpdate,
+  canReadBranches,
+  canReadStaff,
+}: {
+  canCreate: boolean;
+  canUpdate: boolean;
+  canReadBranches: boolean;
+  canReadStaff: boolean;
+}) {
   const qc = useQueryClient();
-  const toast = useToast();
-  const [tab, setTab] = React.useState<'FRANCHISE' | 'DEALER' | 'SUB_DEALER' | 'TREE'>('FRANCHISE');
-  const [open, setOpen] = React.useState(false);
-
-  const [name, setName] = React.useState('');
-  const [code, setCode] = React.useState('');
-  const [tier, setTier] = React.useState<'FRANCHISE' | 'DEALER' | 'SUB_DEALER'>('FRANCHISE');
-  const [parentPartnerId, setParentPartnerId] = React.useState('');
-  const [contactEmail, setContactEmail] = React.useState('');
-  const [contactPhone, setContactPhone] = React.useState('');
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const tab = normalizeTab(searchParams.get('tab'));
   const { currency: tenantCurrency } = useTenantCurrency();
+
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [modalMode, setModalMode] = React.useState<'create' | 'edit'>('create');
+  const [modalTier, setModalTier] = React.useState<PartnerTier>('FRANCHISE');
+  const [editingPartner, setEditingPartner] = React.useState<PartnerRow | null>(null);
 
   const listQuery = useQuery({
     queryKey: ['partners'],
@@ -98,48 +115,46 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
   const dealers = partners.filter((p) => p.tier === 'DEALER');
   const subDealers = partners.filter((p) => p.tier === 'SUB_DEALER');
 
-  const parentOptions =
-    tier === 'DEALER'
-      ? franchises
-      : tier === 'SUB_DEALER'
-        ? dealers
-        : [];
-
-  function openCreateForTier(nextTier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER') {
-    setTier(nextTier);
-    setParentPartnerId('');
-    setName('');
-    setCode('');
-    setContactEmail('');
-    setContactPhone('');
-    setOpen(true);
+  function setTab(next: PartnersTab) {
+    if (next === 'ALL') router.push('/partners');
+    else router.push(`/partners?tab=${next}`);
   }
 
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await api.post('/partners', {
-        name,
-        code,
-        tier,
-        parentPartnerId: tier === 'FRANCHISE' ? null : parentPartnerId || null,
-        contactEmail: contactEmail.trim() || null,
-        contactPhone: contactPhone.trim() || null,
-        currency: tenantCurrency,
-      });
-      setOpen(false);
-      await qc.invalidateQueries({ queryKey: ['partners'] });
-      toast.push(`${tierLabel(tier)} created with wallet.`, 'success');
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Create failed', 'error');
-    }
+  function openCreateForTier(nextTier: PartnerTier) {
+    setModalMode('create');
+    setModalTier(nextTier);
+    setEditingPartner(null);
+    setModalOpen(true);
   }
 
-  const activeRows = tab === 'FRANCHISE' ? franchises : tab === 'DEALER' ? dealers : subDealers;
+  function openEditPartner(row: PartnerRow) {
+    setModalMode('edit');
+    setModalTier(row.tier);
+    setEditingPartner(row);
+    setModalOpen(true);
+  }
+
+  const activeRows =
+    tab === 'ALL'
+      ? partners
+      : tab === 'FRANCHISE'
+        ? franchises
+        : tab === 'DEALER'
+          ? dealers
+          : subDealers;
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 14,
+          gap: 10,
+          flexWrap: 'wrap',
+        }}
+      >
         <h1 style={{ margin: 0, fontSize: 22 }}>{t.partners.title}</h1>
         {canCreate ? (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -158,8 +173,9 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
 
       <Tabs
         activeId={tab}
-        onChange={(id) => setTab(id as typeof tab)}
+        onChange={(id) => setTab(id as PartnersTab)}
         items={[
+          { id: 'ALL', label: `All (${partners.length})` },
           { id: 'FRANCHISE', label: `Franchises (${franchises.length})` },
           { id: 'DEALER', label: `Dealers (${dealers.length})` },
           { id: 'SUB_DEALER', label: `Sub-Dealers (${subDealers.length})` },
@@ -187,18 +203,36 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
         <Table
           loading={listQuery.isLoading}
           rows={activeRows}
-          emptyText={`No ${tierLabel(tab).toLowerCase()}s yet.`}
+          emptyText={tab === 'ALL' ? 'No partners yet.' : `No ${tierLabel(tab).toLowerCase()}s yet.`}
           columns={[
             {
               key: 'name',
-              header: 'Name',
+              header: 'Partner',
               render: (p) => (
-                <Link href={`/partners/${p.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
-                  {p.name}
-                </Link>
+                <div>
+                  <Link href={`/partners/${p.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                    {p.name}
+                  </Link>
+                  {p.companyName ? (
+                    <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{p.companyName}</div>
+                  ) : null}
+                </div>
               ),
             },
             { key: 'code', header: 'Code', render: (p) => p.code },
+            ...(tab === 'ALL'
+              ? [
+                  {
+                    key: 'tier',
+                    header: 'Tier',
+                    render: (p: PartnerRow) => (
+                      <Badge tone={p.tier === 'FRANCHISE' ? 'info' : p.tier === 'DEALER' ? 'warning' : 'neutral'}>
+                        {tierLabel(p.tier)}
+                      </Badge>
+                    ),
+                  },
+                ]
+              : []),
             ...(tab !== 'FRANCHISE'
               ? [
                   {
@@ -219,8 +253,13 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
               : []),
             {
               key: 'contact',
-              header: 'Contact',
-              render: (p) => p.contactEmail || p.contactPhone || '—',
+              header: 'Contact / City',
+              render: (p) => (
+                <div>
+                  <div>{p.contactPhone || p.contactEmail || '—'}</div>
+                  {p.city ? <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{p.city}</div> : null}
+                </div>
+              ),
             },
             {
               key: 'status',
@@ -234,67 +273,57 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
             },
             {
               key: 'act',
-              header: '',
+              header: 'Actions',
               render: (p) => (
-                <Link href={`/partners/${p.id}`}>
-                  <Button type="button" size="sm" variant="secondary">
-                    Open Profile
-                  </Button>
-                </Link>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <Link href={`/partners/${p.id}`}>
+                    <Button type="button" size="sm" variant="secondary">
+                      View Profile
+                    </Button>
+                  </Link>
+                  {canUpdate ? (
+                    <Button type="button" size="sm" variant="ghost" onClick={() => openEditPartner(p)}>
+                      Edit
+                    </Button>
+                  ) : null}
+                </div>
               ),
             },
           ]}
         />
       )}
 
-      <Modal open={open} title={`Create ${tierLabel(tier)}`} onClose={() => setOpen(false)}>
-        <form onSubmit={(e) => void handleCreate(e)}>
-          <Select
-            label="Tier (Model A)"
-            value={tier}
-            onChange={(e) => {
-              setTier(e.target.value as typeof tier);
-              setParentPartnerId('');
-            }}
-            options={[
-              { value: 'FRANCHISE', label: 'Franchise (top-level under ISP)' },
-              { value: 'DEALER', label: 'Dealer (under a Franchise)' },
-              { value: 'SUB_DEALER', label: 'Sub-Dealer (under a Dealer)' },
-            ]}
-          />
-          {tier !== 'FRANCHISE' ? (
-            <Select
-              label={tier === 'DEALER' ? 'Parent Franchise' : 'Parent Dealer'}
-              required
-              value={parentPartnerId}
-              onChange={(e) => setParentPartnerId(e.target.value)}
-              options={[
-                { value: '', label: `Select ${tier === 'DEALER' ? 'franchise' : 'dealer'}…` },
-                ...parentOptions.map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })),
-              ]}
-            />
-          ) : null}
-          <Input label="Name" required value={name} onChange={(e) => setName(e.target.value)} />
-          <Input label="Code" required placeholder={tier === 'FRANCHISE' ? 'FR-NORTH' : tier === 'DEALER' ? 'DL-01' : 'SD-01'} value={code} onChange={(e) => setCode(e.target.value)} />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <Input label="Contact Email" type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} />
-            <Input label="Contact Phone" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 12 }}>
-            Wallet currency: <Badge tone="info">{tenantCurrency}</Badge> (inherited from ISP Settings)
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
-              {t.common.cancel}
-            </Button>
-            <Button type="submit">{t.common.create}</Button>
-          </div>
-        </form>
-      </Modal>
+      <PartnerFormModal
+        open={modalOpen}
+        mode={modalMode}
+        initialTier={modalTier}
+        partner={editingPartner}
+        parentOptionsSource={partners}
+        currency={editingPartner?.wallet?.currency ?? tenantCurrency}
+        canReadBranches={canReadBranches}
+        canReadStaff={canReadStaff}
+        onClose={() => setModalOpen(false)}
+        onSaved={async () => {
+          await qc.invalidateQueries({ queryKey: ['partners'] });
+        }}
+      />
     </div>
   );
 }
 
 export default function PartnersPage() {
-  return <AppShell>{(me) => <PartnersContent canCreate={me.permissions.includes('partner.partner.create')} />}</AppShell>;
+  return (
+    <AppShell>
+      {(me) => (
+        <React.Suspense fallback={<LoadingState message="Loading partners…" />}>
+          <PartnersContent
+            canCreate={me.permissions.includes('partner.partner.create')}
+            canUpdate={me.permissions.includes('partner.partner.update')}
+            canReadBranches={me.permissions.includes('organization.branch.read')}
+            canReadStaff={me.permissions.includes('identity.user.read')}
+          />
+        </React.Suspense>
+      )}
+    </AppShell>
+  );
 }

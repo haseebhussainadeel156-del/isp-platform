@@ -194,7 +194,7 @@ export interface TableColumn<T> {
   render: (row: T) => React.ReactNode;
 }
 
-export function Table<T extends { id?: string; membershipId?: string }>({
+export function Table<T extends { id?: string; membershipId?: string | null }>({
   columns,
   rows,
   loading = false,
