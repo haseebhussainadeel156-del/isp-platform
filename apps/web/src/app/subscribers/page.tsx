@@ -63,7 +63,9 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
   const [billingType, setBillingType] = React.useState('PREPAID');
   const [packageId, setPackageId] = React.useState('');
   const [partnerRef, setPartnerRef] = React.useState('');
+  const [connectionType, setConnectionType] = React.useState('PPPOE');
   const [username, setUsername] = React.useState('');
+  const [credentialRef, setCredentialRef] = React.useState('');
   const [dupes, setDupes] = React.useState<DuplicateMatch[]>([]);
   const [overrideReason, setOverrideReason] = React.useState('');
 
@@ -117,10 +119,20 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
         duplicateOverride: dupes.length > 0 && Boolean(overrideReason.trim()),
         duplicateOverrideReason: overrideReason.trim() || null,
       };
+      if (username.trim() && !packageId) {
+        toast.push('Select an Initial Package to assign the PPPoE username, or clear the username field.', 'error');
+        return;
+      }
+      if (packageId && !username.trim()) {
+        toast.push('Enter a PPPoE / Service Username for the selected package.', 'error');
+        return;
+      }
       if (packageId && username.trim()) {
         body.service = {
           packageId,
+          connectionType,
           username: username.trim(),
+          credentialRef: credentialRef.trim() || null,
           requestActivation: true,
           invoiceBehavior: 'NONE_PHASE_2',
         };
@@ -135,7 +147,9 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
       setCity('');
       setPackageId('');
       setPartnerRef('');
+      setConnectionType('PPPOE');
       setUsername('');
+      setCredentialRef('');
       setDupes([]);
       setOverrideReason('');
       await qc.invalidateQueries({ queryKey: ['subscribers'] });
@@ -258,11 +272,31 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
                 ...(packagesQuery.data ?? []).map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })),
               ]}
             />
+            <Select
+              label="Connection Type"
+              value={connectionType}
+              onChange={(e) => setConnectionType(e.target.value)}
+              options={[
+                { value: 'PPPOE', label: 'PPPoE' },
+                { value: 'HOTSPOT', label: 'Hotspot' },
+                { value: 'FTTH', label: 'FTTH' },
+                { value: 'STATIC_IP', label: 'Static IP' },
+                { value: 'DHCP', label: 'DHCP' },
+              ]}
+            />
             <Input
-              label="Service Username"
+              label="PPPoE / Service Username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="alice.ppp"
+              helperText="Required when an initial package is selected"
+            />
+            <Input
+              label="PPPoE Password / Secret Ref (optional)"
+              type="password"
+              value={credentialRef}
+              onChange={(e) => setCredentialRef(e.target.value)}
+              placeholder="Write-only credential"
             />
           </div>
 

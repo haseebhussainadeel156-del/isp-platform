@@ -91,6 +91,17 @@ export const initialServiceSchema = z.object({
   customFields: z.record(z.unknown()).optional(),
 });
 
+export const updateServiceSchema = z
+  .object({
+    username: z.string().trim().min(3).max(80).optional(),
+    connectionType: z.enum(['PPPOE', 'HOTSPOT', 'STATIC_IP', 'DHCP', 'FTTH', 'OTHER']).optional(),
+    credentialRef: z.string().trim().max(200).nullable().optional(),
+    nasGroupPlaceholder: z.string().trim().max(100).nullable().optional(),
+    autoRenew: z.boolean().optional(),
+    agreedMonthlyMinor: z.coerce.bigint().min(0n).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, 'Provide at least one field to update.');
+
 export const createSubscriberSchema = z.object({
   type: z.enum(['INDIVIDUAL', 'BUSINESS']).default('INDIVIDUAL'),
   displayName: z.string().trim().min(2).max(150),
@@ -1199,6 +1210,76 @@ export class SubscribersService {
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw Errors.conflict('SERVICE_USERNAME_TAKEN', 'Service username is already in use.');
+      }
+      throw error;
+    }
+  }
+
+  async updateService(
+    auth: AuthContext,
+    subscriberId: string,
+    serviceId: string,
+    input: z.infer<typeof updateServiceSchema>,
+  ) {
+    try {
+      const updated = await this.db.withTenant(auth.tenantId!, async (tx) => {
+        const svc = await tx.subscriberService.findFirst({
+          where: {
+            id: serviceId,
+            subscriberId,
+            tenantId: auth.tenantId!,
+            subscriber: { ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+          },
+        });
+        if (!svc) throw Errors.notFound('SERVICE_NOT_FOUND', 'Service not found for subscriber.');
+        if (svc.status === 'TERMINATED') {
+          throw Errors.conflict('INVALID_STATE_TRANSITION', 'Cannot edit a terminated service.');
+        }
+
+        const nextUsername = input.username !== undefined ? input.username.trim() : undefined;
+        const nextUsernameNormalized = nextUsername !== undefined ? normalizeUsername(nextUsername) : undefined;
+        if (nextUsername !== undefined && !nextUsernameNormalized) {
+          throw Errors.validation('PPPoE / service username must contain at least one letter or digit.');
+        }
+        const row = await tx.subscriberService.update({
+          where: { id: svc.id },
+          data: {
+            ...(nextUsername !== undefined && nextUsernameNormalized
+              ? { username: nextUsername, usernameNormalized: nextUsernameNormalized }
+              : {}),
+            ...(input.connectionType !== undefined ? { connectionType: input.connectionType } : {}),
+            ...(input.credentialRef !== undefined ? { credentialRef: input.credentialRef } : {}),
+            ...(input.nasGroupPlaceholder !== undefined ? { nasGroupPlaceholder: input.nasGroupPlaceholder } : {}),
+            ...(input.autoRenew !== undefined ? { autoRenew: input.autoRenew } : {}),
+            ...(input.agreedMonthlyMinor !== undefined ? { agreedMonthlyMinor: input.agreedMonthlyMinor } : {}),
+          },
+        });
+
+        // Never log credentialRef plaintext in audit metadata (§10.1)
+        await writeAudit(tx, {
+          tenantId: auth.tenantId,
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+          actorUserId: auth.userId,
+          actorMembershipId: auth.membershipId,
+          action: 'service.updated',
+          resourceType: 'subscriber_service',
+          resourceId: row.id,
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          correlationId: auth.requestId,
+          metadata: {
+            subscriberId,
+            before: { username: svc.username, connectionType: svc.connectionType, autoRenew: svc.autoRenew },
+            after: { username: row.username, connectionType: row.connectionType, autoRenew: row.autoRenew },
+            credentialChanged: input.credentialRef !== undefined,
+          },
+        });
+        return row;
+      });
+      return { data: toServiceDto(updated) };
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw Errors.conflict('SERVICE_USERNAME_TAKEN', 'This PPPoE / service username is already assigned to another customer.');
       }
       throw error;
     }

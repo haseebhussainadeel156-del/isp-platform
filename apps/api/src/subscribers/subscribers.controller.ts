@@ -15,6 +15,7 @@ import {
   initialServiceSchema,
   renewServiceSchema,
   serviceTransitionSchema,
+  updateServiceSchema,
   updateSubscriberSchema,
 } from './subscribers.service';
 
@@ -117,6 +118,18 @@ export class SubscribersController {
   @ApiOperation({ summary: 'Add a new service to a subscriber, pinned to a package version snapshot' })
   addService(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
     return this.subscribers.addService(auth, id, parseWith(initialServiceSchema, body));
+  }
+
+  @Patch(':id/services/:serviceId')
+  @RequirePermission('subscriber.subscriber.update')
+  @ApiOperation({ summary: 'Update a service PPPoE username, connection type, credential ref, price, or auto-renew' })
+  updateService(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('serviceId', new ParseUUIDPipe()) serviceId: string,
+    @Body() body: unknown,
+  ) {
+    return this.subscribers.updateService(auth, id, serviceId, parseWith(updateServiceSchema, body));
   }
 
   @Post(':id/services/:serviceId/activate')

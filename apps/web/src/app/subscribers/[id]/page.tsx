@@ -131,10 +131,19 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const [addSvcOpen, setAddSvcOpen] = React.useState(false);
   const [svcPkgId, setSvcPkgId] = React.useState('');
   const [svcUsername, setSvcUsername] = React.useState('');
+  const [svcCredential, setSvcCredential] = React.useState('');
   const [svcConnType, setSvcConnType] = React.useState('PPPOE');
   const [svcAutoRenew, setSvcAutoRenew] = React.useState(false);
   const [svcAgreedMinor, setSvcAgreedMinor] = React.useState('');
   const [svcReqAct, setSvcReqAct] = React.useState(true);
+
+  // Edit PPPoE / Service modal
+  const [editSvcTarget, setEditSvcTarget] = React.useState<ProfileData['services'][number] | null>(null);
+  const [editSvcUsername, setEditSvcUsername] = React.useState('');
+  const [editSvcCredential, setEditSvcCredential] = React.useState('');
+  const [editSvcConnType, setEditSvcConnType] = React.useState('PPPOE');
+  const [editSvcAgreedMinor, setEditSvcAgreedMinor] = React.useState('');
+  const [editSvcAutoRenew, setEditSvcAutoRenew] = React.useState(false);
 
   // Activate / Prorate modal
   const [activateTargetId, setActivateTargetId] = React.useState<string | null>(null);
@@ -154,8 +163,9 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   } | null>(null);
 
   // Renew modal
-  const [renewTargetId, setRenewTargetId] = React.useState<string | null>(null);
+  const [renewTarget, setRenewTarget] = React.useState<ProfileData['services'][number] | null>(null);
   const [renewDays, setRenewDays] = React.useState('30');
+  const [renewStartMode, setRenewStartMode] = React.useState<'extend' | 'custom'>('extend');
   const [renewStartDate, setRenewStartDate] = React.useState('');
 
   // Trust Activate modal
@@ -266,6 +276,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       await api.post(`/subscribers/${id}/services`, {
         packageId: svcPkgId,
         username: svcUsername.trim(),
+        credentialRef: svcCredential.trim() || null,
         connectionType: svcConnType,
         autoRenew: svcAutoRenew,
         requestActivation: svcReqAct,
@@ -274,11 +285,45 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       setAddSvcOpen(false);
       setSvcPkgId('');
       setSvcUsername('');
+      setSvcCredential('');
       setSvcAgreedMinor('');
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push('Service attached to subscriber.', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Failed to add service', 'error');
+    }
+  }
+
+  function openEditService(svc: ProfileData['services'][number]) {
+    setEditSvcTarget(svc);
+    setEditSvcUsername(svc.username);
+    setEditSvcCredential('');
+    setEditSvcConnType(svc.connectionType);
+    setEditSvcAgreedMinor(svc.agreedMonthlyMinor);
+    setEditSvcAutoRenew(svc.autoRenew);
+  }
+
+  async function handleSaveServiceEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editSvcTarget) return;
+    try {
+      const payload: Record<string, unknown> = {
+        username: editSvcUsername.trim(),
+        connectionType: editSvcConnType,
+        autoRenew: editSvcAutoRenew,
+      };
+      if (editSvcCredential.trim()) {
+        payload.credentialRef = editSvcCredential.trim();
+      }
+      if (editSvcAgreedMinor.trim()) {
+        payload.agreedMonthlyMinor = editSvcAgreedMinor.trim();
+      }
+      await api.patch(`/subscribers/${id}/services/${editSvcTarget.id}`, payload);
+      setEditSvcTarget(null);
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('PPPoE username & service details updated.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Failed to update service', 'error');
     }
   }
 
@@ -325,15 +370,21 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
 
   async function handleConfirmRenew(e: React.FormEvent) {
     e.preventDefault();
-    if (!renewTargetId) return;
+    if (!renewTarget) return;
     try {
       const body: Record<string, unknown> = { days: Number(renewDays) || 30 };
-      if (renewStartDate.trim()) {
+      if (renewStartMode === 'custom' && renewStartDate.trim()) {
         body.periodStartIso = new Date(`${renewStartDate}T00:00:00.000Z`).toISOString();
       }
-      const res = (await api.post<{ data: { idempotentReplay: boolean } }>(`/subscribers/${id}/services/${renewTargetId}/renew`, body)).data;
-      setRenewTargetId(null);
+      const res = (
+        await api.post<{ data: { idempotentReplay: boolean } }>(
+          `/subscribers/${id}/services/${renewTarget.id}/renew`,
+          body,
+        )
+      ).data;
+      setRenewTarget(null);
       setRenewStartDate('');
+      setRenewStartMode('extend');
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push(res.idempotentReplay ? 'Renewal already applied (idempotent).' : 'Service renewed.', 'success');
     } catch (err) {
@@ -572,18 +623,56 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             <div style={{ display: 'grid', gap: 12 }}>
               {p.services.map((s) => (
                 <Card key={s.id}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
                     <div>
-                      <strong>{s.username}</strong> · <Badge tone="info">{s.connectionType}</Badge>{' '}
-                      <Badge tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'warning' : s.status === 'TERMINATED' ? 'danger' : 'neutral'}>
-                        {s.status}
-                      </Badge>{' '}
-                      <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
-                        {s.currency} {s.agreedMonthlyMinor}/mo · Provisioning: {s.provisionStatus}
-                        {s.currentPeriodEnd ? ` · Ends: ${s.currentPeriodEnd.slice(0, 10)}` : ''}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 15 }}>{s.username}</strong>
+                        <Badge tone="info">{s.connectionType}</Badge>
+                        <Badge tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'warning' : s.status === 'TERMINATED' ? 'danger' : 'neutral'}>
+                          {s.status}
+                        </Badge>
+                        {s.autoRenew ? <Badge tone="success">Auto-Renew</Badge> : null}
+                      </div>
+                      <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                        <span>Monthly: <strong>{s.currency} {s.agreedMonthlyMinor}</strong></span>
+                        <span>Expires: <strong>{s.currentPeriodEnd ? s.currentPeriodEnd.slice(0, 10) : 'Not active yet'}</strong></span>
+                        <span>Provisioning: <strong>{s.provisionStatus}</strong></span>
+                      </div>
                     </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTop: '1px solid var(--isp-border)',
+                    }}
+                  >
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {perms.has('subscriber.service.renew') && s.allowedCommands.includes('RENEW') ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            setRenewTarget(s);
+                            setRenewDays('30');
+                            setRenewStartMode('extend');
+                            setRenewStartDate('');
+                          }}
+                        >
+                          Renew
+                        </Button>
+                      ) : null}
+                      {perms.has('subscriber.service.activate') && s.allowedCommands.includes('MARK_PROVISIONED') ? (
+                        <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'MARK_PROVISIONED')}>
+                          Mark Provisioned
+                        </Button>
+                      ) : null}
                       {perms.has('subscriber.service.activate') && s.status !== 'TERMINATED' ? (
                         <Button
                           type="button"
@@ -598,31 +687,21 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                           Activate / Prorate
                         </Button>
                       ) : null}
-                      {perms.has('subscriber.service.activate') && s.allowedCommands.includes('MARK_PROVISIONED') ? (
-                        <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'MARK_PROVISIONED')}>
-                          Mark Provisioned
-                        </Button>
-                      ) : null}
-                      {perms.has('subscriber.service.renew') && s.allowedCommands.includes('RENEW') ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => {
-                            setRenewTargetId(s.id);
-                            setRenewDays('30');
-                            setRenewStartDate('');
-                          }}
-                        >
-                          Renew
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {perms.has('subscriber.subscriber.update') && s.status !== 'TERMINATED' ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => openEditService(s)}>
+                          Edit PPPoE
                         </Button>
                       ) : null}
                       {perms.has('subscriber.service.suspend') && s.allowedCommands.includes('SUSPEND') ? (
-                        <Button type="button" size="sm" variant="secondary" onClick={() => void runServiceCommand(s.id, 'SUSPEND')}>
+                        <Button type="button" size="sm" variant="ghost" onClick={() => void runServiceCommand(s.id, 'SUSPEND')}>
                           Suspend
                         </Button>
                       ) : null}
                       {perms.has('subscriber.service.reconnect') && s.allowedCommands.includes('RECONNECT') ? (
-                        <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'RECONNECT')}>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => void runServiceCommand(s.id, 'RECONNECT')}>
                           Reconnect
                         </Button>
                       ) : null}
@@ -633,23 +712,31 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                       ) : null}
                     </div>
                   </div>
+
                   {s.status === 'PENDING_PROVISIONING' ? (
-                    <div style={{ marginTop: 8, fontSize: 12, color: 'var(--isp-muted)' }}>
-                      This service is waiting for provisioning. Click <strong>Mark Provisioned</strong> to move it to ACTIVE and unlock Renew / Suspend / Reconnect.
+                    <div className="isp-info-box" style={{ marginTop: 10, marginBottom: 0 }}>
+                      Waiting for provisioning. Click <strong>Mark Provisioned</strong> to mark this service ACTIVE and
+                      enable Renew / Suspend / Reconnect.
                     </div>
                   ) : null}
+
                   {s.renewals.length > 0 ? (
-                    <div style={{ marginTop: 10 }}>
-                      <Table
-                        rows={s.renewals}
-                        columns={[
-                          { key: 'period', header: 'Period', render: (r) => r.periodKey },
-                          { key: 'dates', header: 'Dates', render: (r) => `${r.periodStart.slice(0, 10)} → ${r.periodEnd.slice(0, 10)}` },
-                          { key: 'days', header: 'Days', render: (r) => r.days },
-                          { key: 'amt', header: 'Amount (minor)', render: (r) => `${r.currency} ${r.amountMinor}` },
-                        ]}
-                      />
-                    </div>
+                    <details style={{ marginTop: 10 }}>
+                      <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--isp-muted)' }}>
+                        Renewal History ({s.renewals.length})
+                      </summary>
+                      <div style={{ marginTop: 8 }}>
+                        <Table
+                          rows={s.renewals}
+                          columns={[
+                            { key: 'period', header: 'Period', render: (r) => r.periodKey },
+                            { key: 'dates', header: 'Dates', render: (r) => `${r.periodStart.slice(0, 10)} → ${r.periodEnd.slice(0, 10)}` },
+                            { key: 'days', header: 'Days', render: (r) => r.days },
+                            { key: 'amt', header: 'Amount (minor)', render: (r) => `${r.currency} ${r.amountMinor}` },
+                          ]}
+                        />
+                      </div>
+                    </details>
                   ) : null}
                 </Card>
               ))}
@@ -811,7 +898,8 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
             ]}
           />
-          <Input label="Service Username" required placeholder="alice.ppp" value={svcUsername} onChange={(e) => setSvcUsername(e.target.value)} />
+          <Input label="PPPoE / Service Username *" required placeholder="alice.ppp" value={svcUsername} onChange={(e) => setSvcUsername(e.target.value)} />
+          <Input label="PPPoE Password / Secret Ref (optional)" type="password" placeholder="Write-only credential" value={svcCredential} onChange={(e) => setSvcCredential(e.target.value)} />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <Select
               label="Connection Type"
@@ -884,16 +972,180 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         </form>
       </Modal>
 
-      {/* Renew Modal */}
-      <Modal open={Boolean(renewTargetId)} title="Renew Service" onClose={() => setRenewTargetId(null)}>
-        <form onSubmit={(e) => void handleConfirmRenew(e)}>
-          <Input label="Renewal Days (1–365)" type="number" min={1} max={365} required value={renewDays} onChange={(e) => setRenewDays(e.target.value)} />
-          <Input label="Start Date (optional, YYYY-MM-DD)" type="date" value={renewStartDate} onChange={(e) => setRenewStartDate(e.target.value)} />
+      {/* Edit PPPoE / Service Modal */}
+      <Modal
+        open={Boolean(editSvcTarget)}
+        title={`Edit PPPoE / Service — ${editSvcTarget?.username ?? ''}`}
+        onClose={() => setEditSvcTarget(null)}
+      >
+        <form onSubmit={(e) => void handleSaveServiceEdit(e)}>
+          <Input
+            label="PPPoE / Service Username *"
+            required
+            minLength={3}
+            value={editSvcUsername}
+            onChange={(e) => setEditSvcUsername(e.target.value)}
+            placeholder="alice.ppp"
+          />
+          <Input
+            label="New PPPoE Password / Secret Ref (optional)"
+            type="password"
+            value={editSvcCredential}
+            onChange={(e) => setEditSvcCredential(e.target.value)}
+            placeholder="Leave blank to keep existing"
+            helperText="Stored write-only — never shown again after saving."
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Select
+              label="Connection Type"
+              value={editSvcConnType}
+              onChange={(e) => setEditSvcConnType(e.target.value)}
+              options={[
+                { value: 'PPPOE', label: 'PPPoE' },
+                { value: 'HOTSPOT', label: 'Hotspot' },
+                { value: 'STATIC_IP', label: 'Static IP' },
+                { value: 'DHCP', label: 'DHCP' },
+                { value: 'FTTH', label: 'FTTH' },
+              ]}
+            />
+            <Input
+              label={`Monthly Price (${editSvcTarget?.currency ?? tenantCurrency} minor)`}
+              type="number"
+              min={0}
+              value={editSvcAgreedMinor}
+              onChange={(e) => setEditSvcAgreedMinor(e.target.value)}
+            />
+          </div>
+          <label className="isp-toggle-row">
+            <input type="checkbox" checked={editSvcAutoRenew} onChange={(e) => setEditSvcAutoRenew(e.target.checked)} />
+            Auto-renew enabled
+          </label>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setRenewTargetId(null)}>Cancel</Button>
-            <Button type="submit">Confirm Renewal</Button>
+            <Button type="button" variant="secondary" onClick={() => setEditSvcTarget(null)}>Cancel</Button>
+            <Button type="submit">Save Service</Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Renew Modal */}
+      <Modal
+        open={Boolean(renewTarget)}
+        title={`Renew Service — ${renewTarget?.username ?? ''}`}
+        onClose={() => setRenewTarget(null)}
+      >
+        {renewTarget ? (() => {
+          const parsedDays = Math.min(365, Math.max(1, Number(renewDays) || 30));
+          const startDateObj =
+            renewStartMode === 'custom' && renewStartDate.trim()
+              ? new Date(`${renewStartDate}T00:00:00.000Z`)
+              : renewTarget.currentPeriodEnd
+                ? new Date(renewTarget.currentPeriodEnd)
+                : new Date();
+          const endDateObj = new Date(startDateObj.getTime() + parsedDays * 86_400_000);
+          const monthly = Number(renewTarget.agreedMonthlyMinor) || 0;
+          const estMinor = Math.round((monthly * parsedDays) / 30);
+          const presets = [
+            { days: '7', label: '7d' },
+            { days: '15', label: '15d' },
+            { days: '30', label: '1 Mo (30d)' },
+            { days: '90', label: '3 Mo (90d)' },
+            { days: '180', label: '6 Mo (180d)' },
+            { days: '365', label: '1 Yr (365d)' },
+          ];
+          return (
+            <form onSubmit={(e) => void handleConfirmRenew(e)}>
+              <div className="isp-form-section">
+                <div className="isp-detail-grid">
+                  <div className="isp-detail-item">
+                    <span className="isp-detail-label">PPPoE Username</span>
+                    <span className="isp-detail-value"><strong>{renewTarget.username}</strong></span>
+                  </div>
+                  <div className="isp-detail-item">
+                    <span className="isp-detail-label">Current Expiry</span>
+                    <span className="isp-detail-value">
+                      {renewTarget.currentPeriodEnd ? renewTarget.currentPeriodEnd.slice(0, 10) : 'None'}
+                    </span>
+                  </div>
+                  <div className="isp-detail-item">
+                    <span className="isp-detail-label">Monthly Rate</span>
+                    <span className="isp-detail-value">
+                      {renewTarget.currency} {renewTarget.agreedMonthlyMinor}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="isp-field">
+                <span className="isp-label">Quick Duration</span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {presets.map((pr) => (
+                    <Button
+                      key={pr.days}
+                      type="button"
+                      size="sm"
+                      variant={renewDays === pr.days ? 'primary' : 'secondary'}
+                      onClick={() => setRenewDays(pr.days)}
+                    >
+                      {pr.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <Input
+                label="Custom Renewal Days (1–365)"
+                type="number"
+                min={1}
+                max={365}
+                required
+                value={renewDays}
+                onChange={(e) => setRenewDays(e.target.value)}
+              />
+
+              <div style={{ display: 'flex', gap: 18, marginBottom: 10 }}>
+                <label className="isp-toggle-row" style={{ marginBottom: 0 }}>
+                  <input
+                    type="radio"
+                    name="renewStartMode"
+                    checked={renewStartMode === 'extend'}
+                    onChange={() => setRenewStartMode('extend')}
+                  />
+                  Extend from current expiry (recommended)
+                </label>
+                <label className="isp-toggle-row" style={{ marginBottom: 0 }}>
+                  <input
+                    type="radio"
+                    name="renewStartMode"
+                    checked={renewStartMode === 'custom'}
+                    onChange={() => setRenewStartMode('custom')}
+                  />
+                  Custom start date
+                </label>
+              </div>
+
+              {renewStartMode === 'custom' ? (
+                <Input
+                  label="Start Date"
+                  type="date"
+                  required
+                  value={renewStartDate}
+                  onChange={(e) => setRenewStartDate(e.target.value)}
+                />
+              ) : null}
+
+              <div className="isp-info-box">
+                <strong>Renewal Preview:</strong> {startDateObj.toISOString().slice(0, 10)} →{' '}
+                <strong>{endDateObj.toISOString().slice(0, 10)}</strong> ({parsedDays} day{parsedDays === 1 ? '' : 's'}) ·
+                Est. Charge: <strong>{renewTarget.currency} {estMinor}</strong>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <Button type="button" variant="secondary" onClick={() => setRenewTarget(null)}>Cancel</Button>
+                <Button type="submit">Confirm Renewal</Button>
+              </div>
+            </form>
+          );
+        })() : null}
       </Modal>
 
       {/* Trust Activate Modal */}
