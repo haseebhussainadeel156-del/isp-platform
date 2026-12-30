@@ -4,6 +4,7 @@ import * as React from 'react';
 import { Button, Card, Input, Select, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { CURRENCY_OPTIONS, currencyDecimals } from '@/lib/constants';
 import { t } from '@/lib/i18n';
 
 function PricingContent() {
@@ -25,7 +26,7 @@ function PricingContent() {
           monthlyWholesaleMinor: Number(monthlyWholesale),
           days: Number(days),
           currency,
-          decimals: currency === 'PKR' ? 0 : 2,
+          decimals: currencyDecimals(currency),
           enforceStep: enforceStep === 'true',
           priceStepMinor: Number(priceStep),
         })
@@ -61,11 +62,11 @@ function PricingContent() {
               onChange={(e) => setMonthlyWholesale(e.target.value)}
             />
             <Input label="Days (1–365)" type="number" required value={days} onChange={(e) => setDays(e.target.value)} />
-            <Input
+            <Select
               label="Currency"
-              required
               value={currency}
-              onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+              onChange={(e) => setCurrency(e.target.value)}
+              options={CURRENCY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))}
             />
             <Select
               label="Enforce Step Rounding"

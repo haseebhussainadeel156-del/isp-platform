@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { CURRENCY_OPTIONS } from '@/lib/constants';
 import { t } from '@/lib/i18n';
 
 interface PartnerRow {
@@ -79,6 +80,15 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
   const [contactEmail, setContactEmail] = React.useState('');
   const [contactPhone, setContactPhone] = React.useState('');
   const [currency, setCurrency] = React.useState('USD');
+
+  const settingsQuery = useQuery({
+    queryKey: ['settings', 'for-currency'],
+    queryFn: async () => (await api.get<{ data: Array<{ key: string; value: unknown }> }>('/settings')).data,
+  });
+  React.useEffect(() => {
+    const tc = settingsQuery.data?.find((s) => s.key === 'tenant.currency')?.value;
+    if (typeof tc === 'string' && tc.length === 3) setCurrency(tc.toUpperCase());
+  }, [settingsQuery.data]);
 
   const listQuery = useQuery({
     queryKey: ['partners'],
@@ -279,7 +289,12 @@ function PartnersContent({ canCreate }: { canCreate: boolean }) {
             <Input label="Contact Email" type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} />
             <Input label="Contact Phone" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
           </div>
-          <Input label="Wallet Currency (3-letter)" maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
+          <Select
+            label="Wallet Currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+            options={CURRENCY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))}
+          />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
               {t.common.cancel}

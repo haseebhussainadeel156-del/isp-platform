@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { CURRENCY_OPTIONS, LOCALE_OPTIONS, TIMEZONE_OPTIONS } from '@/lib/constants';
 import { t } from '@/lib/i18n';
 
 interface OverviewData {
@@ -669,9 +670,24 @@ function PlatformContent() {
             />
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <Input label="Head Office Name" value={branchName} onChange={(e) => setBranchName(e.target.value)} />
-              <Input label="Timezone" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Karachi" />
-              <Input label="Currency (3-letter)" value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} maxLength={3} />
-              <Input label="Locale" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en" />
+              <Select
+                label="Timezone"
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                options={TIMEZONE_OPTIONS}
+              />
+              <Select
+                label="Currency"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value)}
+                options={CURRENCY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))}
+              />
+              <Select
+                label="Locale"
+                value={locale}
+                onChange={(e) => setLocale(e.target.value)}
+                options={LOCALE_OPTIONS}
+              />
             </div>
             <Input
               label="Owner Password (optional — leave blank for invite link)"

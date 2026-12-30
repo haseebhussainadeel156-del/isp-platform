@@ -7,6 +7,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { CURRENCY_OPTIONS } from '@/lib/constants';
+
+interface AddressObj {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  region?: string;
+  landmark?: string;
+  postalCode?: string;
+  country?: string;
+}
 
 interface ProfileData {
   header: {
@@ -15,6 +26,7 @@ interface ProfileData {
     displayName: string;
     type: string;
     status: string;
+    allowedCommands: string[];
     phone: string;
     email: string | null;
     ownerMembershipId: string | null;
@@ -26,18 +38,50 @@ interface ProfileData {
     dueSummaryPlaceholder: { message: string; openDueMinor?: string };
     freshnessAt: string;
   };
-  overview: Record<string, unknown>;
+  overview: {
+    legalName?: string | null;
+    companyName?: string | null;
+    secondaryPhone?: string | null;
+    identityType?: string | null;
+    identityNumber?: string | null;
+    identityVerified?: boolean;
+    preferredLanguage?: string | null;
+    timezone?: string | null;
+    billingAddress?: AddressObj | null;
+    installAddress?: AddressObj | null;
+    billingType?: string;
+    taxExempt?: boolean;
+    creditTermsDays?: number;
+    depositMinor?: string;
+    tags?: string[];
+    customFields?: Record<string, unknown>;
+    acquisitionSource?: string | null;
+    createdAt?: string;
+    updatedAt?: string;
+  };
   services: Array<{
     id: string;
+    packageId: string;
     username: string;
     connectionType: string;
     status: string;
     allowedCommands: string[];
     provisionStatus: string;
+    currentPeriodStart: string | null;
     currentPeriodEnd: string | null;
     agreedMonthlyMinor: string;
     currency: string;
-    renewals: Array<{ id: string; periodKey: string; days: number; amountMinor: string; currency: string }>;
+    autoRenew: boolean;
+    renewals: Array<{
+      id: string;
+      periodKey: string;
+      periodStart: string;
+      periodEnd: string;
+      days: number;
+      amountMinor: string;
+      currency: string;
+      createdAt: string;
+    }>;
   }>;
   billing: {
     empty?: boolean;
@@ -53,18 +97,46 @@ interface ProfileData {
   activity: Array<{ id: string; action: string; resourceType: string; outcome: string; createdAt: string }>;
 }
 
+function formatAddr(a?: AddressObj | null): string {
+  if (!a) return '—';
+  const parts = [a.line1, a.line2, a.landmark, a.city, a.region, a.postalCode, a.country].filter(Boolean);
+  return parts.length > 0 ? parts.join(', ') : '—';
+}
+
 function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = React.useState('overview');
   const [noteBody, setNoteBody] = React.useState('');
+
+  // Edit subscriber modal
   const [editOpen, setEditOpen] = React.useState(false);
   const [editName, setEditName] = React.useState('');
+  const [editLegalName, setEditLegalName] = React.useState('');
+  const [editCompanyName, setEditCompanyName] = React.useState('');
   const [editPhone, setEditPhone] = React.useState('');
+  const [editSecondaryPhone, setEditSecondaryPhone] = React.useState('');
   const [editEmail, setEditEmail] = React.useState('');
+  const [editIdType, setEditIdType] = React.useState('');
+  const [editIdNum, setEditIdNum] = React.useState('');
   const [editPartnerRef, setEditPartnerRef] = React.useState('');
+  const [editBillingType, setEditBillingType] = React.useState('PREPAID');
+  const [editCreditTerms, setEditCreditTerms] = React.useState('0');
+  const [editTags, setEditTags] = React.useState('');
   const [editTaxExempt, setEditTaxExempt] = React.useState(false);
+  const [editLine1, setEditLine1] = React.useState('');
+  const [editCity, setEditCity] = React.useState('');
 
+  // Add service modal
+  const [addSvcOpen, setAddSvcOpen] = React.useState(false);
+  const [svcPkgId, setSvcPkgId] = React.useState('');
+  const [svcUsername, setSvcUsername] = React.useState('');
+  const [svcConnType, setSvcConnType] = React.useState('PPPOE');
+  const [svcAutoRenew, setSvcAutoRenew] = React.useState(false);
+  const [svcAgreedMinor, setSvcAgreedMinor] = React.useState('');
+  const [svcReqAct, setSvcReqAct] = React.useState(true);
+
+  // Activate / Prorate modal
   const [activateTargetId, setActivateTargetId] = React.useState<string | null>(null);
   const [activateDays, setActivateDays] = React.useState('30');
   const [prorationPreview, setProrationPreview] = React.useState<{
@@ -75,21 +147,75 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     estimatedWholesaleMinor?: string;
   } | null>(null);
 
+  // Renew modal
+  const [renewTargetId, setRenewTargetId] = React.useState<string | null>(null);
+  const [renewDays, setRenewDays] = React.useState('30');
+  const [renewStartDate, setRenewStartDate] = React.useState('');
+
+  // Trust Activate modal
+  const [trustOpen, setTrustOpen] = React.useState(false);
+  const [trustPartnerId, setTrustPartnerId] = React.useState('');
+  const [trustPkgId, setTrustPkgId] = React.useState('');
+  const [trustRetailMinor, setTrustRetailMinor] = React.useState('');
+
+  // Record Payment modal
+  const [payOpen, setPayOpen] = React.useState(false);
+  const [payMethod, setPayMethod] = React.useState<'CASH' | 'BANK_MANUAL'>('CASH');
+  const [payAmount, setPayAmount] = React.useState('');
+  const [payCurrency, setPayCurrency] = React.useState('USD');
+  const [payStrategy, setPayStrategy] = React.useState<'OLDEST_FIRST' | 'SPREAD' | 'FUND_NEW_ACTIVATION'>('OLDEST_FIRST');
+  const [payPayer, setPayPayer] = React.useState('');
+  const [payRef, setPayRef] = React.useState('');
+
   const query = useQuery({
     queryKey: ['subscribers', 'profile', id],
     queryFn: async () => (await api.get<{ data: ProfileData }>(`/subscribers/${id}`)).data,
   });
   const partnersQuery = useQuery({
-    queryKey: ['partners', 'for-sub-edit'],
-    enabled: editOpen,
+    queryKey: ['partners', 'for-sub-profile'],
+    enabled: editOpen || trustOpen,
     queryFn: async () =>
       (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
   });
+  const packagesQuery = useQuery({
+    queryKey: ['packages', 'for-sub-profile'],
+    enabled: addSvcOpen || trustOpen,
+    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
+  });
+  const settingsQuery = useQuery({
+    queryKey: ['settings', 'for-sub-currency'],
+    enabled: payOpen,
+    queryFn: async () => (await api.get<{ data: Array<{ key: string; value: unknown }> }>('/settings')).data,
+  });
+
+  React.useEffect(() => {
+    const tc = settingsQuery.data?.find((s) => s.key === 'tenant.currency')?.value;
+    if (typeof tc === 'string' && tc.length === 3) setPayCurrency(tc.toUpperCase());
+  }, [settingsQuery.data]);
 
   if (query.isLoading) return <LoadingState message="Loading subscriber profile…" />;
   if (query.isError || !query.data) return <ErrorState message="Could not load subscriber profile." onRetry={() => void query.refetch()} />;
 
   const p = query.data;
+  const ov = p.overview;
+
+  async function runAccountCommand(command: string) {
+    let reason = `Account ${command.toLowerCase()} from 360 profile`;
+    if (command === 'SUSPEND' || command === 'TERMINATE') {
+      if (!window.confirm(`${command === 'TERMINATE' ? 'Permanently terminate' : 'Suspend'} subscriber account "${p.header.displayName}"?`)) {
+        return;
+      }
+      const entered = window.prompt(`Optional reason for ${command.toLowerCase()}:`, reason);
+      if (entered !== null && entered.trim()) reason = entered.trim();
+    }
+    try {
+      await api.post(`/subscribers/${id}/transition`, { command, reason });
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push(`Account ${command} applied.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Account transition failed', 'error');
+    }
+  }
 
   async function runServiceCommand(serviceId: string, command: string) {
     let reason = 'Triggered from 360 profile';
@@ -101,41 +227,11 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       if (entered !== null && entered.trim()) reason = entered.trim();
     }
     try {
-      await api.post(`/subscribers/${id}/services/${serviceId}/transition`, {
-        command,
-        reason,
-      });
+      await api.post(`/subscribers/${id}/services/${serviceId}/transition`, { command, reason });
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push(`Command ${command} applied.`, 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Transition failed', 'error');
-    }
-  }
-
-  async function runRenew(serviceId: string) {
-    try {
-      const res = (
-        await api.post<{ data: { idempotentReplay: boolean } }>(`/subscribers/${id}/services/${serviceId}/renew`, {
-          days: 30,
-        })
-      ).data;
-      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push(res.idempotentReplay ? 'Renewal already applied (idempotent).' : 'Service renewed.', 'success');
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Renewal failed', 'error');
-    }
-  }
-
-  async function handleAddNote(e: React.FormEvent) {
-    e.preventDefault();
-    if (!noteBody.trim()) return;
-    try {
-      await api.post(`/subscribers/${id}/notes`, { body: noteBody });
-      setNoteBody('');
-      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('Note added.', 'success');
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Failed to add note', 'error');
     }
   }
 
@@ -144,16 +240,50 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     try {
       await api.patch(`/subscribers/${id}`, {
         displayName: editName.trim(),
+        legalName: editLegalName.trim() || null,
+        companyName: editCompanyName.trim() || null,
         phone: editPhone.trim(),
+        secondaryPhone: editSecondaryPhone.trim() || null,
         email: editEmail.trim() || null,
+        identityType: editIdType.trim() || null,
+        identityNumber: editIdNum.trim() || null,
         partnerRef: editPartnerRef || null,
+        billingType: editBillingType,
+        creditTermsDays: Number(editCreditTerms) || 0,
         taxExempt: editTaxExempt,
+        tags: editTags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        installAddress: editLine1.trim() || editCity.trim() ? { line1: editLine1.trim(), city: editCity.trim() } : null,
       });
       setEditOpen(false);
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push('Subscriber updated.', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  }
+
+  async function handleAddService(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.post(`/subscribers/${id}/services`, {
+        packageId: svcPkgId,
+        username: svcUsername.trim(),
+        connectionType: svcConnType,
+        autoRenew: svcAutoRenew,
+        requestActivation: svcReqAct,
+        ...(svcAgreedMinor.trim() ? { agreedMonthlyMinor: svcAgreedMinor.trim() } : {}),
+      });
+      setAddSvcOpen(false);
+      setSvcPkgId('');
+      setSvcUsername('');
+      setSvcAgreedMinor('');
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('Service attached to subscriber.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Failed to add service', 'error');
     }
   }
 
@@ -190,15 +320,114 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     }
   }
 
+  async function handleConfirmRenew(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renewTargetId) return;
+    try {
+      const body: Record<string, unknown> = { days: Number(renewDays) || 30 };
+      if (renewStartDate.trim()) {
+        body.periodStartIso = new Date(`${renewStartDate}T00:00:00.000Z`).toISOString();
+      }
+      const res = (await api.post<{ data: { idempotentReplay: boolean } }>(`/subscribers/${id}/services/${renewTargetId}/renew`, body)).data;
+      setRenewTargetId(null);
+      setRenewStartDate('');
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push(res.idempotentReplay ? 'Renewal already applied (idempotent).' : 'Service renewed.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Renewal failed', 'error');
+    }
+  }
+
+  async function handleTrustActivate(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.post('/trust/activate', {
+        partnerId: trustPartnerId,
+        subscriberId: id,
+        packageId: trustPkgId,
+        ...(trustRetailMinor.trim() ? { retailPriceMinor: trustRetailMinor.trim() } : {}),
+        idempotencyKey: `trust:${id}:${trustPkgId}:${Date.now()}`,
+      });
+      setTrustOpen(false);
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('Trust activation recorded (invoice issued, wallet debited).', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Trust activation failed', 'error');
+    }
+  }
+
+  async function handleRecordPayment(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.post('/payments', {
+        subscriberId: id,
+        partnerId: p.header.partnerRef ?? null,
+        method: payMethod,
+        amountMinor: payAmount.trim(),
+        currency: payCurrency,
+        allocationStrategy: payStrategy,
+        payerName: payPayer.trim() || null,
+        reference: payRef.trim() || null,
+        idempotencyKey: `pay:${id}:${Date.now()}`,
+      });
+      setPayOpen(false);
+      setPayAmount('');
+      setPayPayer('');
+      setPayRef('');
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('Payment recorded and posted to ledger.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Payment failed', 'error');
+    }
+  }
+
+  async function handleAddNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!noteBody.trim()) return;
+    try {
+      await api.post(`/subscribers/${id}/notes`, { body: noteBody });
+      setNoteBody('');
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('Note added.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Failed to add note', 'error');
+    }
+  }
+
+  function openEditModal() {
+    setEditName(p.header.displayName);
+    setEditLegalName(ov.legalName ?? '');
+    setEditCompanyName(ov.companyName ?? '');
+    setEditPhone(p.header.phone);
+    setEditSecondaryPhone(ov.secondaryPhone ?? '');
+    setEditEmail(p.header.email ?? '');
+    setEditIdType(ov.identityType ?? '');
+    setEditIdNum(ov.identityNumber ?? '');
+    setEditPartnerRef(p.header.partnerRef ?? '');
+    setEditBillingType(ov.billingType ?? 'PREPAID');
+    setEditCreditTerms(String(ov.creditTermsDays ?? 0));
+    setEditTags((ov.tags ?? []).join(', '));
+    setEditTaxExempt(Boolean(ov.taxExempt));
+    setEditLine1(ov.installAddress?.line1 ?? '');
+    setEditCity(ov.installAddress?.city ?? '');
+    setEditOpen(true);
+  }
+
   return (
     <div>
+      <div style={{ marginBottom: 10, fontSize: 13 }}>
+        <Link href="/subscribers" style={{ color: 'var(--isp-primary)' }}>
+          ← Back to Subscribers
+        </Link>
+      </div>
+
       <Card>
-        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <h1 style={{ margin: 0, fontSize: 22 }}>{p.header.displayName}</h1>
               <Badge tone="info">{p.header.reference}</Badge>
-              <Badge tone={p.header.status === 'ACTIVE' ? 'success' : p.header.status === 'SUSPENDED' ? 'warning' : 'neutral'}>
+              <Badge tone={p.header.status === 'ACTIVE' ? 'success' : p.header.status === 'SUSPENDED' ? 'warning' : p.header.status === 'TERMINATED' ? 'danger' : 'neutral'}>
                 {p.header.status}
               </Badge>
             </div>
@@ -214,28 +443,31 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               · Services: {p.header.serviceSummary.total} total ({p.header.serviceSummary.active} active, {p.header.serviceSummary.pending} pending)
             </div>
           </div>
-          <div style={{ textAlign: 'right', fontSize: 12, color: 'var(--isp-muted)' }}>
-            <div>{p.header.dueSummaryPlaceholder.message}</div>
-            <div>Freshness: {new Date(p.header.freshnessAt).toLocaleTimeString()}</div>
-            {perms.has('subscriber.subscriber.update') ? (
-              <div style={{ marginTop: 6 }}>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    setEditName(p.header.displayName);
-                    setEditPhone(p.header.phone);
-                    setEditEmail(p.header.email ?? '');
-                    setEditPartnerRef(p.header.partnerRef ?? '');
-                    setEditTaxExempt(Boolean((p.overview as { taxExempt?: boolean }).taxExempt));
-                    setEditOpen(true);
-                  }}
-                >
+
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+            <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
+              {p.header.dueSummaryPlaceholder.message} · Freshness: {new Date(p.header.freshnessAt).toLocaleTimeString()}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {perms.has('subscriber.subscriber.update')
+                ? p.header.allowedCommands.map((cmd) => (
+                    <Button
+                      key={cmd}
+                      type="button"
+                      size="sm"
+                      variant={cmd === 'TERMINATE' ? 'danger' : cmd === 'ACTIVATE' || cmd === 'RECONNECT' ? 'primary' : 'secondary'}
+                      onClick={() => void runAccountCommand(cmd)}
+                    >
+                      {cmd === 'ACTIVATE' ? 'Activate Account' : cmd === 'RECONNECT' ? 'Reconnect Account' : cmd === 'SUSPEND' ? 'Suspend Account' : 'Terminate Account'}
+                    </Button>
+                  ))
+                : null}
+              {perms.has('subscriber.subscriber.update') ? (
+                <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
                   Edit / Assign Partner
                 </Button>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
         </div>
       </Card>
@@ -247,124 +479,218 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           items={[
             { id: 'overview', label: 'Overview' },
             { id: 'services', label: `Services (${p.services.length})` },
-            { id: 'billing', label: 'Billing' },
-            { id: 'usage', label: 'Usage' },
-            { id: 'tickets', label: 'Tickets' },
+            { id: 'billing', label: 'Billing & Payments' },
             { id: 'documents', label: `Documents (${p.documents.length})` },
             { id: 'notes', label: `Notes (${p.notes.length})` },
             { id: 'activity', label: 'Activity' },
+            { id: 'usage', label: 'Usage' },
+            { id: 'tickets', label: 'Tickets' },
           ]}
         />
       </div>
 
       {tab === 'overview' ? (
-        <Card>
-          <pre style={{ fontSize: 12, margin: 0, overflowX: 'auto' }}>{JSON.stringify(p.overview, null, 2)}</pre>
-        </Card>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+          <Card>
+            <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Contact & Identity</h3>
+            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
+              <div><strong>Type:</strong> {p.header.type}</div>
+              <div><strong>Legal Name:</strong> {ov.legalName || '—'}</div>
+              <div><strong>Company:</strong> {ov.companyName || '—'}</div>
+              <div><strong>Primary Phone:</strong> {p.header.phone}</div>
+              <div><strong>Secondary Phone:</strong> {ov.secondaryPhone || '—'}</div>
+              <div><strong>Email:</strong> {p.header.email || '—'}</div>
+              <div><strong>ID:</strong> {ov.identityType || ov.identityNumber ? `${ov.identityType ?? ''} ${ov.identityNumber ?? ''}`.trim() : '—'} {ov.identityVerified ? <Badge tone="success">Verified</Badge> : null}</div>
+            </div>
+          </Card>
+
+          <Card>
+            <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Location & Addresses</h3>
+            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
+              <div><strong>Branch:</strong> {p.header.branch ? `${p.header.branch.name} (${p.header.branch.code})` : '—'}</div>
+              <div><strong>Area:</strong> {p.header.area ? `${p.header.area.name} (${p.header.area.code})` : '—'}</div>
+              <div><strong>Install Address:</strong> {formatAddr(ov.installAddress)}</div>
+              <div><strong>Billing Address:</strong> {formatAddr(ov.billingAddress)}</div>
+            </div>
+          </Card>
+
+          <Card>
+            <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Commercial & Billing Terms</h3>
+            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
+              <div><strong>Billing Type:</strong> <Badge tone="info">{ov.billingType ?? 'PREPAID'}</Badge></div>
+              <div><strong>Tax Exempt:</strong> {ov.taxExempt ? <Badge tone="warning">Yes</Badge> : 'No'}</div>
+              <div><strong>Credit Terms:</strong> {ov.creditTermsDays ?? 0} day(s)</div>
+              <div><strong>Deposit (minor):</strong> {ov.depositMinor ?? '0'}</div>
+              <div><strong>Source:</strong> {ov.acquisitionSource || '—'}</div>
+              <div>
+                <strong>Tags:</strong>{' '}
+                {(ov.tags ?? []).length > 0 ? (ov.tags ?? []).map((tg) => <Badge key={tg} tone="neutral">{tg}</Badge>) : '—'}
+              </div>
+            </div>
+          </Card>
+        </div>
       ) : null}
 
       {tab === 'services' ? (
-        p.services.length === 0 ? (
-          <EmptyState message="No services attached yet." />
-        ) : (
-          <div style={{ display: 'grid', gap: 12 }}>
-            {p.services.map((s) => (
-              <Card key={s.id}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                  <div>
-                    <strong>{s.username}</strong> · <Badge tone="info">{s.connectionType}</Badge>{' '}
-                    <Badge tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'warning' : 'neutral'}>
-                      {s.status}
-                    </Badge>{' '}
-                    <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
-                      {s.currency} {s.agreedMonthlyMinor}/mo · Provisioning: {s.provisionStatus}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {perms.has('subscriber.service.activate') && s.status !== 'TERMINATED' ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setActivateTargetId(s.id);
-                          setActivateDays('30');
-                          setProrationPreview(null);
-                        }}
-                      >
-                        Activate / Prorate
-                      </Button>
-                    ) : null}
-                    {perms.has('subscriber.service.renew') && s.allowedCommands.includes('RENEW') ? (
-                      <Button type="button" size="sm" variant="secondary" onClick={() => void runRenew(s.id)}>
-                        Renew
-                      </Button>
-                    ) : null}
-                    {perms.has('subscriber.service.suspend') && s.allowedCommands.includes('SUSPEND') ? (
-                      <Button type="button" size="sm" variant="secondary" onClick={() => void runServiceCommand(s.id, 'SUSPEND')}>
-                        Suspend
-                      </Button>
-                    ) : null}
-                    {perms.has('subscriber.service.reconnect') && s.allowedCommands.includes('RECONNECT') ? (
-                      <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'RECONNECT')}>
-                        Reconnect
-                      </Button>
-                    ) : null}
-                    {perms.has('subscriber.service.activate') && s.allowedCommands.includes('MARK_PROVISIONED') ? (
-                      <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'MARK_PROVISIONED')}>
-                        Mark Provisioned
-                      </Button>
-                    ) : null}
-                    {perms.has('subscriber.subscriber.terminate') && s.allowedCommands.includes('TERMINATE') ? (
-                      <Button type="button" size="sm" variant="danger" onClick={() => void runServiceCommand(s.id, 'TERMINATE')}>
-                        Terminate
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-                {s.renewals.length > 0 ? (
-                  <div style={{ marginTop: 10, fontSize: 12, color: 'var(--isp-muted)' }}>
-                    Recent renewals:{' '}
-                    {s.renewals.slice(0, 3).map((r) => `${r.periodKey} (${r.days}d, ${r.currency} ${r.amountMinor})`).join(' · ')}
-                  </div>
-                ) : null}
-              </Card>
-            ))}
+        <div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            {perms.has('subscriber.service.activate') ? (
+              <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
+                + Add Service
+              </Button>
+            ) : null}
+            {perms.has('subscriber.service.activate') ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setTrustPartnerId(p.header.partnerRef ?? '');
+                  setTrustPkgId(p.services[0]?.packageId ?? '');
+                  setTrustRetailMinor(p.services[0]?.agreedMonthlyMinor ?? '');
+                  setTrustOpen(true);
+                }}
+              >
+                Trust Activate (Partner Wallet)
+              </Button>
+            ) : null}
           </div>
-        )
+
+          {p.services.length === 0 ? (
+            <EmptyState message="No services attached yet. Click + Add Service above to assign a package, then activate or renew it." />
+          ) : (
+            <div style={{ display: 'grid', gap: 12 }}>
+              {p.services.map((s) => (
+                <Card key={s.id}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <div>
+                      <strong>{s.username}</strong> · <Badge tone="info">{s.connectionType}</Badge>{' '}
+                      <Badge tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'warning' : s.status === 'TERMINATED' ? 'danger' : 'neutral'}>
+                        {s.status}
+                      </Badge>{' '}
+                      <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
+                        {s.currency} {s.agreedMonthlyMinor}/mo · Provisioning: {s.provisionStatus}
+                        {s.currentPeriodEnd ? ` · Ends: ${s.currentPeriodEnd.slice(0, 10)}` : ''}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {perms.has('subscriber.service.activate') && s.status !== 'TERMINATED' ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setActivateTargetId(s.id);
+                            setActivateDays('30');
+                            setProrationPreview(null);
+                          }}
+                        >
+                          Activate / Prorate
+                        </Button>
+                      ) : null}
+                      {perms.has('subscriber.service.activate') && s.allowedCommands.includes('MARK_PROVISIONED') ? (
+                        <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'MARK_PROVISIONED')}>
+                          Mark Provisioned
+                        </Button>
+                      ) : null}
+                      {perms.has('subscriber.service.renew') && s.allowedCommands.includes('RENEW') ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            setRenewTargetId(s.id);
+                            setRenewDays('30');
+                            setRenewStartDate('');
+                          }}
+                        >
+                          Renew
+                        </Button>
+                      ) : null}
+                      {perms.has('subscriber.service.suspend') && s.allowedCommands.includes('SUSPEND') ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => void runServiceCommand(s.id, 'SUSPEND')}>
+                          Suspend
+                        </Button>
+                      ) : null}
+                      {perms.has('subscriber.service.reconnect') && s.allowedCommands.includes('RECONNECT') ? (
+                        <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'RECONNECT')}>
+                          Reconnect
+                        </Button>
+                      ) : null}
+                      {perms.has('subscriber.subscriber.terminate') && s.allowedCommands.includes('TERMINATE') ? (
+                        <Button type="button" size="sm" variant="danger" onClick={() => void runServiceCommand(s.id, 'TERMINATE')}>
+                          Terminate
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {s.status === 'PENDING_PROVISIONING' ? (
+                    <div style={{ marginTop: 8, fontSize: 12, color: 'var(--isp-muted)' }}>
+                      This service is waiting for provisioning. Click <strong>Mark Provisioned</strong> to move it to ACTIVE and unlock Renew / Suspend / Reconnect.
+                    </div>
+                  ) : null}
+                  {s.renewals.length > 0 ? (
+                    <div style={{ marginTop: 10 }}>
+                      <Table
+                        rows={s.renewals}
+                        columns={[
+                          { key: 'period', header: 'Period', render: (r) => r.periodKey },
+                          { key: 'dates', header: 'Dates', render: (r) => `${r.periodStart.slice(0, 10)} → ${r.periodEnd.slice(0, 10)}` },
+                          { key: 'days', header: 'Days', render: (r) => r.days },
+                          { key: 'amt', header: 'Amount (minor)', render: (r) => `${r.currency} ${r.amountMinor}` },
+                        ]}
+                      />
+                    </div>
+                  ) : null}
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
       ) : null}
 
       {tab === 'billing' ? (
-        p.billing.empty || (!p.billing.invoices?.length && !p.billing.payments?.length) ? (
-          <EmptyState message={p.billing.message} />
-        ) : (
-          <div style={{ display: 'grid', gap: 12 }}>
-            <Card>
-              <strong>Open Due (minor units):</strong> {p.billing.openDueMinor ?? '0'}
-            </Card>
-            <Table
-              rows={p.billing.invoices ?? []}
-              emptyText="No invoices yet."
-              columns={[
-                { key: 'num', header: 'Invoice', render: (i) => <strong>{i.invoiceNumber}</strong> },
-                { key: 'status', header: 'Status', render: (i) => <Badge tone="info">{i.status}</Badge> },
-                { key: 'total', header: 'Total (minor)', render: (i) => `${i.currency} ${i.totalAmountMinor}` },
-                { key: 'due', header: 'Due', render: (i) => i.dueDate },
-              ]}
-            />
-            <Table
-              rows={p.billing.payments ?? []}
-              emptyText="No payments yet."
-              columns={[
-                { key: 'rcp', header: 'Receipt', render: (pm) => <strong>{pm.receiptNumber}</strong> },
-                { key: 'method', header: 'Method', render: (pm) => pm.method },
-                { key: 'amt', header: 'Amount (minor)', render: (pm) => `${pm.currency} ${pm.amountMinor}` },
-                { key: 'date', header: 'Date', render: (pm) => pm.paymentDate },
-              ]}
-            />
-          </div>
-        )
+        <div style={{ display: 'grid', gap: 12 }}>
+          <Card>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong>Open Due (minor units):</strong> {p.billing.openDueMinor ?? '0'}
+              </div>
+              {perms.has('billing.payment.create') ? (
+                <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
+                  Record Payment
+                </Button>
+              ) : null}
+            </div>
+          </Card>
+          {(!p.billing.invoices?.length && !p.billing.payments?.length) ? (
+            <EmptyState message={p.billing.message} />
+          ) : (
+            <>
+              <Table
+                rows={p.billing.invoices ?? []}
+                emptyText="No invoices yet."
+                columns={[
+                  { key: 'num', header: 'Invoice', render: (i) => <strong>{i.invoiceNumber}</strong> },
+                  { key: 'status', header: 'Status', render: (i) => <Badge tone="info">{i.status}</Badge> },
+                  { key: 'total', header: 'Total (minor)', render: (i) => `${i.currency} ${i.totalAmountMinor}` },
+                  { key: 'due', header: 'Due', render: (i) => i.dueDate },
+                ]}
+              />
+              <Table
+                rows={p.billing.payments ?? []}
+                emptyText="No payments yet."
+                columns={[
+                  { key: 'rcp', header: 'Receipt', render: (pm) => <strong>{pm.receiptNumber}</strong> },
+                  { key: 'method', header: 'Method', render: (pm) => pm.method },
+                  { key: 'amt', header: 'Amount (minor)', render: (pm) => `${pm.currency} ${pm.amountMinor}` },
+                  { key: 'date', header: 'Date', render: (pm) => pm.paymentDate },
+                ]}
+              />
+            </>
+          )}
+        </div>
       ) : null}
+
       {tab === 'usage' ? <EmptyState message={p.usage.message} /> : null}
       {tab === 'tickets' ? <EmptyState message={p.tickets.message} /> : null}
 
@@ -375,11 +701,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           columns={[
             { key: 'type', header: 'Type', render: (d) => d.docType },
             { key: 'label', header: 'Label', render: (d) => d.label },
-            {
-              key: 'ver',
-              header: 'Status',
-              render: (d) => <Badge tone={d.verified ? 'success' : 'neutral'}>{d.verified ? 'Verified' : 'Pending'}</Badge>,
-            },
+            { key: 'ver', header: 'Status', render: (d) => <Badge tone={d.verified ? 'success' : 'neutral'}>{d.verified ? 'Verified' : 'Pending'}</Badge> },
           ]}
         />
       ) : null}
@@ -387,11 +709,11 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       {tab === 'notes' ? (
         <Card>
           {perms.has('subscriber.subscriber.update') ? (
-            <form onSubmit={(e) => void handleAddNote(e)} style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'end' }}>
-              <div style={{ flex: 1 }}>
-                <Input label="Add note" value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
+            <form onSubmit={(e) => void handleAddNote(e)} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+              <Input label="Add note" value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
+              <div style={{ alignSelf: 'end', paddingBottom: 12 }}>
+                <Button type="submit" size="sm">Add</Button>
               </div>
-              <Button type="submit">Add</Button>
             </form>
           ) : null}
           {p.notes.length === 0 ? (
@@ -420,12 +742,30 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         />
       ) : null}
 
-      <Modal open={editOpen} title="Edit Subscriber & Partner Assignment" onClose={() => setEditOpen(false)}>
+      {/* Edit Subscriber Modal */}
+      <Modal open={editOpen} title="Edit Subscriber Profile" onClose={() => setEditOpen(false)}>
         <form onSubmit={(e) => void handleSaveEdit(e)}>
-          <Input label="Display Name" required value={editName} onChange={(e) => setEditName(e.target.value)} />
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <Input label="Phone" required value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+            <Input label="Display Name" required value={editName} onChange={(e) => setEditName(e.target.value)} />
+            <Input label="Legal Name" value={editLegalName} onChange={(e) => setEditLegalName(e.target.value)} />
+            <Input label="Company Name" value={editCompanyName} onChange={(e) => setEditCompanyName(e.target.value)} />
+            <Input label="Primary Phone" required value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+            <Input label="Secondary Phone" value={editSecondaryPhone} onChange={(e) => setEditSecondaryPhone(e.target.value)} />
             <Input label="Email" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+            <Input label="ID Type (e.g. CNIC/Passport)" value={editIdType} onChange={(e) => setEditIdType(e.target.value)} />
+            <Input label="ID Number" value={editIdNum} onChange={(e) => setEditIdNum(e.target.value)} />
+            <Input label="Install Address Line 1" value={editLine1} onChange={(e) => setEditLine1(e.target.value)} />
+            <Input label="City" value={editCity} onChange={(e) => setEditCity(e.target.value)} />
+            <Select
+              label="Billing Type"
+              value={editBillingType}
+              onChange={(e) => setEditBillingType(e.target.value)}
+              options={[
+                { value: 'PREPAID', label: 'Prepaid' },
+                { value: 'POSTPAID', label: 'Postpaid' },
+              ]}
+            />
+            <Input label="Credit Terms (days)" type="number" min={0} max={365} value={editCreditTerms} onChange={(e) => setEditCreditTerms(e.target.value)} />
           </div>
           <Select
             label="Assigned Partner"
@@ -433,25 +773,68 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             onChange={(e) => setEditPartnerRef(e.target.value)}
             options={[
               { value: '', label: '(Direct ISP customer)' },
-              ...(partnersQuery.data ?? []).map((pt) => ({
-                value: pt.id,
-                label: `${pt.name} (${pt.tier} · ${pt.code})`,
-              })),
+              ...(partnersQuery.data ?? []).map((pt) => ({ value: pt.id, label: `${pt.name} (${pt.tier} · ${pt.code})` })),
             ]}
           />
+          <Input label="Tags (comma-separated)" placeholder="vip, fiber" value={editTags} onChange={(e) => setEditTags(e.target.value)} />
           <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 12 }}>
             <input type="checkbox" checked={editTaxExempt} onChange={(e) => setEditTaxExempt(e.target.checked)} />
             Tax exempt
           </label>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setEditOpen(false)}>
-              Cancel
-            </Button>
+            <Button type="button" variant="secondary" onClick={() => setEditOpen(false)}>Cancel</Button>
             <Button type="submit">Save Changes</Button>
           </div>
         </form>
       </Modal>
 
+      {/* Add Service Modal */}
+      <Modal open={addSvcOpen} title="Add Service to Subscriber" onClose={() => setAddSvcOpen(false)}>
+        <form onSubmit={(e) => void handleAddService(e)}>
+          <Select
+            label="Package"
+            required
+            value={svcPkgId}
+            onChange={(e) => setSvcPkgId(e.target.value)}
+            options={[
+              { value: '', label: 'Select package…' },
+              ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
+            ]}
+          />
+          <Input label="Service Username" required placeholder="alice.ppp" value={svcUsername} onChange={(e) => setSvcUsername(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Select
+              label="Connection Type"
+              value={svcConnType}
+              onChange={(e) => setSvcConnType(e.target.value)}
+              options={[
+                { value: 'PPPOE', label: 'PPPoE' },
+                { value: 'HOTSPOT', label: 'Hotspot' },
+                { value: 'STATIC_IP', label: 'Static IP' },
+                { value: 'DHCP', label: 'DHCP' },
+                { value: 'FTTH', label: 'FTTH' },
+              ]}
+            />
+            <Input label="Agreed Monthly Price (optional, minor)" type="number" value={svcAgreedMinor} onChange={(e) => setSvcAgreedMinor(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', gap: 16, fontSize: 13, marginBottom: 12 }}>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input type="checkbox" checked={svcReqAct} onChange={(e) => setSvcReqAct(e.target.checked)} />
+              Queue activation immediately
+            </label>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input type="checkbox" checked={svcAutoRenew} onChange={(e) => setSvcAutoRenew(e.target.checked)} />
+              Auto-renew
+            </label>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setAddSvcOpen(false)}>Cancel</Button>
+            <Button type="submit">Add Service</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Activate / Prorate Modal */}
       <Modal open={Boolean(activateTargetId)} title="Activate Service & Proration Preview" onClose={() => setActivateTargetId(null)}>
         <form onSubmit={(e) => void handleConfirmActivate(e)}>
           <p style={{ marginTop: 0, fontSize: 12, color: 'var(--isp-muted)' }}>
@@ -473,10 +856,93 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             </Card>
           ) : null}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <Button type="button" variant="secondary" onClick={() => setActivateTargetId(null)}>
-              Cancel
-            </Button>
+            <Button type="button" variant="secondary" onClick={() => setActivateTargetId(null)}>Cancel</Button>
             <Button type="submit">Confirm Activation</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Renew Modal */}
+      <Modal open={Boolean(renewTargetId)} title="Renew Service" onClose={() => setRenewTargetId(null)}>
+        <form onSubmit={(e) => void handleConfirmRenew(e)}>
+          <Input label="Renewal Days (1–365)" type="number" min={1} max={365} required value={renewDays} onChange={(e) => setRenewDays(e.target.value)} />
+          <Input label="Start Date (optional, YYYY-MM-DD)" type="date" value={renewStartDate} onChange={(e) => setRenewStartDate(e.target.value)} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setRenewTargetId(null)}>Cancel</Button>
+            <Button type="submit">Confirm Renewal</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Trust Activate Modal */}
+      <Modal open={trustOpen} title="Trust Activation (Partner Wallet)" onClose={() => setTrustOpen(false)}>
+        <form onSubmit={(e) => void handleTrustActivate(e)}>
+          <Select
+            label="Partner (wallet debited wholesale)"
+            required
+            value={trustPartnerId}
+            onChange={(e) => setTrustPartnerId(e.target.value)}
+            options={[
+              { value: '', label: 'Select partner…' },
+              ...(partnersQuery.data ?? []).map((pt) => ({ value: pt.id, label: `${pt.name} (${pt.tier})` })),
+            ]}
+          />
+          <Select
+            label="Package"
+            required
+            value={trustPkgId}
+            onChange={(e) => setTrustPkgId(e.target.value)}
+            options={[
+              { value: '', label: 'Select package…' },
+              ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
+            ]}
+          />
+          <Input label="Retail Price (optional, minor units)" type="number" value={trustRetailMinor} onChange={(e) => setTrustRetailMinor(e.target.value)} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setTrustOpen(false)}>Cancel</Button>
+            <Button type="submit">Trust Activate</Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Record Payment Modal */}
+      <Modal open={payOpen} title="Record Manual Payment" onClose={() => setPayOpen(false)}>
+        <form onSubmit={(e) => void handleRecordPayment(e)}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Select
+              label="Method"
+              value={payMethod}
+              onChange={(e) => setPayMethod(e.target.value as 'CASH' | 'BANK_MANUAL')}
+              options={[
+                { value: 'CASH', label: 'Cash (creates handover custody)' },
+                { value: 'BANK_MANUAL', label: 'Bank Transfer (manual)' },
+              ]}
+            />
+            <Select
+              label="Currency"
+              value={payCurrency}
+              onChange={(e) => setPayCurrency(e.target.value)}
+              options={CURRENCY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))}
+            />
+          </div>
+          <Input label="Amount (minor units)" type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
+          <Select
+            label="Allocation Strategy"
+            value={payStrategy}
+            onChange={(e) => setPayStrategy(e.target.value as typeof payStrategy)}
+            options={[
+              { value: 'OLDEST_FIRST', label: 'Oldest invoices first' },
+              { value: 'SPREAD', label: 'Spread evenly across open invoices' },
+              { value: 'FUND_NEW_ACTIVATION', label: 'Customer credit (leave old arrears)' },
+            ]}
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Input label="Payer Name" value={payPayer} onChange={(e) => setPayPayer(e.target.value)} />
+            <Input label="Reference / Slip #" value={payRef} onChange={(e) => setPayRef(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setPayOpen(false)}>Cancel</Button>
+            <Button type="submit">Record Payment</Button>
           </div>
         </form>
       </Modal>
