@@ -118,7 +118,7 @@ export class PartnersService {
   async tree(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const rows = await tx.partner.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: { tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
         orderBy: [{ tier: 'asc' }, { name: 'asc' }],
       });
       type Node = ReturnType<typeof toPartnerDto> & { children: Node[] };
@@ -138,7 +138,7 @@ export class PartnersService {
   async getOne(auth: AuthContext, id: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({
-        where: { id, tenantId: auth.tenantId! },
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
         include: { wallet: true },
       });
       if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
@@ -203,7 +203,7 @@ export class PartnersService {
 
         await writeAudit(tx, {
           tenantId: auth.tenantId,
-          actorType: 'USER',
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
           action: 'partner.created',
@@ -239,7 +239,9 @@ export class PartnersService {
       );
     }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
-      const before = await tx.partner.findFirst({ where: { id, tenantId: auth.tenantId! } });
+      const before = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+      });
       if (!before) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
       const updated = await tx.partner.update({
         where: { id: before.id },
@@ -254,7 +256,7 @@ export class PartnersService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'partner.updated',
@@ -263,7 +265,10 @@ export class PartnersService {
         ip: auth.ip,
         userAgent: auth.userAgent,
         correlationId: auth.requestId,
-        metadata: { before: { name: before.name, status: before.status }, after: { name: updated.name, status: updated.status } },
+        metadata: {
+          before: { name: before.name, status: before.status, contactEmail: before.contactEmail, contactPhone: before.contactPhone },
+          after: { name: updated.name, status: updated.status, contactEmail: updated.contactEmail, contactPhone: updated.contactPhone },
+        },
       });
       return { data: toPartnerDto(updated) };
     });
@@ -377,7 +382,7 @@ export class PartnersService {
             heldBalanceMinor: partner.wallet.heldBalanceMinor.toString(),
             iouBalanceMinor: partner.wallet.iouBalanceMinor.toString(),
             iouCapMinor: partner.wallet.iouCapMinor.toString(),
-            phaseNote: 'Schema ready for Phase 3 ledger postings and C-17 2-hour pending margin holds.',
+            phaseNote: 'Live wallet statement backed by journal lines.',
           },
           lines: lines.map((l) => ({
             id: l.id,

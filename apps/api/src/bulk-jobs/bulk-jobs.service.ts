@@ -70,6 +70,14 @@ export class BulkJobsService {
   }
 
   async preview(auth: AuthContext, input: z.infer<typeof previewBulkJobSchema>) {
+    const permByType: Record<string, string> = {
+      BULK_OWNER_CHANGE: 'subscriber.subscriber.update',
+      BULK_SUSPEND: 'subscriber.service.suspend',
+      BULK_TERMINATE: 'subscriber.subscriber.terminate',
+    };
+    if (!auth.currentPermissions.has(permByType[input.jobType])) {
+      throw Errors.forbidden('FORBIDDEN', `You need ${permByType[input.jobType]} permission to preview ${input.jobType}.`);
+    }
     if (input.jobType === 'BULK_OWNER_CHANGE' && !input.payload.newOwnerMembershipId) {
       throw Errors.validation('BULK_OWNER_CHANGE requires payload.newOwnerMembershipId.');
     }
@@ -131,7 +139,7 @@ export class BulkJobsService {
 
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'bulk_job.previewed',
@@ -293,7 +301,7 @@ export class BulkJobsService {
       const updated = await tx.bulkJob.findFirst({ where: { id: jobId, tenantId: auth.tenantId! } });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'bulk_job.ran',
@@ -314,9 +322,17 @@ export class BulkJobsService {
   }
 
   async cancel(auth: AuthContext, jobId: string) {
+    const permByType: Record<string, string> = {
+      BULK_OWNER_CHANGE: 'subscriber.subscriber.update',
+      BULK_SUSPEND: 'subscriber.service.suspend',
+      BULK_TERMINATE: 'subscriber.subscriber.terminate',
+    };
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const job = await tx.bulkJob.findFirst({ where: { id: jobId, tenantId: auth.tenantId! } });
       if (!job) throw Errors.notFound('BULK_JOB_NOT_FOUND', 'Bulk job not found.');
+      if (!auth.currentPermissions.has(permByType[job.jobType])) {
+        throw Errors.forbidden('FORBIDDEN', `You need ${permByType[job.jobType]} permission to cancel ${job.jobType}.`);
+      }
       if (job.status === 'COMPLETED' || job.status === 'FAILED' || job.status === 'CANCELLED') {
         return { data: job };
       }

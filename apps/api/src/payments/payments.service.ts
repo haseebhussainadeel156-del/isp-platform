@@ -117,6 +117,55 @@ export class PaymentsService {
           totalAllocated += take;
           remaining -= take;
         }
+      } else if (input.allocationStrategy === 'SPREAD') {
+        const openInvoices = await tx.invoice.findMany({
+          where: {
+            tenantId: auth.tenantId!,
+            subscriberId: sub.id,
+            docType: 'INVOICE',
+            status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
+          },
+          include: { allocations: { select: { amountMinor: true } } },
+          orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }],
+        });
+        const candidates = openInvoices
+          .map((inv) => ({
+            invoiceId: inv.id,
+            outstanding: inv.totalAmountMinor - inv.allocations.reduce((s, a) => s + a.amountMinor, 0n),
+          }))
+          .filter((c) => c.outstanding > 0n);
+        if (candidates.length > 0) {
+          let remaining = input.amountMinor;
+          const active = new Map(candidates.map((c) => [c.invoiceId, c.outstanding]));
+          const allocated = new Map<string, bigint>();
+          while (remaining > 0n && active.size > 0) {
+            const share = remaining / BigInt(active.size);
+            if (share === 0n) {
+              for (const [invId, out] of Array.from(active.entries())) {
+                if (remaining <= 0n) break;
+                const add = out < remaining ? out : remaining;
+                allocated.set(invId, (allocated.get(invId) ?? 0n) + add);
+                remaining -= add;
+                if (add >= out) active.delete(invId);
+                else active.set(invId, out - add);
+              }
+              break;
+            }
+            for (const [invId, out] of Array.from(active.entries())) {
+              const add = out < share ? out : share;
+              allocated.set(invId, (allocated.get(invId) ?? 0n) + add);
+              remaining -= add;
+              if (add >= out) active.delete(invId);
+              else active.set(invId, out - add);
+            }
+          }
+          for (const [invoiceId, amountMinor] of allocated.entries()) {
+            if (amountMinor > 0n) {
+              resolvedAllocations.push({ invoiceId, amountMinor });
+              totalAllocated += amountMinor;
+            }
+          }
+        }
       } else {
         for (const alloc of input.allocations) {
           const inv = await tx.invoice.findFirst({
@@ -149,39 +198,57 @@ export class PaymentsService {
       const surplus = input.amountMinor - totalAllocated;
       const receiptNumber = await this.ledger.nextSequenceTx(tx, auth.tenantId!, 'RCP', paymentDate.getUTCFullYear());
 
-      // Check if allocated invoices are trust-arising (WS-TRUST-003: zero wallet movement; Cr 4900 contra)
-      const isTrustCollection =
-        resolvedAllocations.length > 0 &&
-        (await tx.invoice.count({
-          where: {
-            tenantId: auth.tenantId!,
-            id: { in: resolvedAllocations.map((a) => a.invoiceId) },
-            arising: 'TRUST_ACTIVATION',
-          },
-        })) > 0;
+      // Split trust vs regular invoice allocations so AR (1100) always clears per invoice.
+      let trustAllocated = 0n;
+      let regularAllocated = 0n;
+      if (resolvedAllocations.length > 0) {
+        const allocInvs = await tx.invoice.findMany({
+          where: { tenantId: auth.tenantId!, id: { in: resolvedAllocations.map((a) => a.invoiceId) } },
+          select: { id: true, arising: true },
+        });
+        const arisingById = new Map(allocInvs.map((i) => [i.id, i.arising]));
+        for (const a of resolvedAllocations) {
+          if (arisingById.get(a.invoiceId) === 'TRUST_ACTIVATION') trustAllocated += a.amountMinor;
+          else regularAllocated += a.amountMinor;
+        }
+      }
+      const isTrustCollection = trustAllocated > 0n && Boolean(input.partnerId);
 
       const journalLines = [];
-      if (isTrustCollection && input.partnerId) {
+      if (isTrustCollection && regularAllocated === 0n && surplus === 0n) {
         journalLines.push({
           accountCode: '1200',
           debitMinor: input.amountMinor,
           creditMinor: 0n,
-          partnerId: input.partnerId,
+          partnerId: input.partnerId!,
           subscriberId: sub.id,
           memo: `Trust arrears collected (${receiptNumber})`,
         });
       } else {
-        journalLines.push({
-          accountCode: '1000',
-          debitMinor: input.amountMinor,
-          creditMinor: 0n,
-          subscriberId: sub.id,
-          memo: `${input.method} payment (${receiptNumber})`,
-        });
+        if (trustAllocated > 0n && input.partnerId) {
+          journalLines.push({
+            accountCode: '1200',
+            debitMinor: trustAllocated,
+            creditMinor: 0n,
+            partnerId: input.partnerId,
+            subscriberId: sub.id,
+            memo: `Trust arrears collected (${receiptNumber})`,
+          });
+        }
+        const cashDebit = input.amountMinor - (input.partnerId ? trustAllocated : 0n);
+        if (cashDebit > 0n) {
+          journalLines.push({
+            accountCode: '1000',
+            debitMinor: cashDebit,
+            creditMinor: 0n,
+            subscriberId: sub.id,
+            memo: `${input.method} payment (${receiptNumber})`,
+          });
+        }
       }
       if (totalAllocated > 0n) {
         journalLines.push({
-          accountCode: isTrustCollection && input.partnerId ? '4900' : '1100',
+          accountCode: '1100',
           debitMinor: 0n,
           creditMinor: totalAllocated,
           subscriberId: sub.id,
@@ -359,6 +426,9 @@ export class PaymentsService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const custody = await tx.staffCashCustody.findFirst({ where: { id: custodyId, tenantId: auth.tenantId! } });
       if (!custody) throw Errors.notFound('CUSTODY_NOT_FOUND', 'Cash custody record not found.');
+      if (custody.status === 'CONFIRMED' || custody.status === 'REVERSED') {
+        throw Errors.conflict('CUSTODY_FINALIZED', `Cash custody record is already ${custody.status}.`);
+      }
 
       // C-24 / WS-CASH: Staff self-confirm strictly blocked (separation of duties!)
       if (custody.collectorUserId === auth.userId) {
@@ -368,6 +438,11 @@ export class PaymentsService {
         );
       }
 
+      if (input.handedOverMinor > custody.amountMinor) {
+        throw Errors.validation(
+          `Handed-over amount (${input.handedOverMinor}) cannot exceed recorded amount (${custody.amountMinor}).`,
+        );
+      }
       const diff = custody.amountMinor - input.handedOverMinor;
       if (diff !== 0n && !input.discrepancyReason?.trim()) {
         throw Errors.validation('A discrepancy reason is required when handed-over amount differs from recorded amount.');
@@ -643,6 +718,31 @@ export class PaymentsService {
         where: { id: wallet.id },
         data: { availableBalanceMinor: { decrement: input.amountMinor }, version: { increment: 1 } },
       });
+      await tx.walletJournalLine.create({
+        data: {
+          tenantId: auth.tenantId!,
+          walletId: wallet.id,
+          entryGroupId: entry.id,
+          lineType: 'ADJUSTMENT',
+          amountMinor: -input.amountMinor,
+          currency: wallet.currency,
+          sourceEventKey: `wwd:${input.idempotencyKey}`,
+          description: input.description ? `Withdrawal: ${input.description}` : 'Withdrawal: Partner settlement payout',
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.withdrawn',
+        resourceType: 'partner_wallet',
+        resourceId: wallet.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { partnerId, amountMinor: input.amountMinor.toString(), currency: wallet.currency },
+      });
       return { data: { idempotentReplay: false, journalId: entry.id, availableBalanceMinor: updated.availableBalanceMinor.toString() } };
     });
   }
@@ -843,6 +943,9 @@ export class PaymentsService {
         include: { lines: { include: { account: true } } },
       });
       if (!orig) throw Errors.notFound('JOURNAL_NOT_FOUND', 'Activation journal not found.');
+      if (orig.sourceType !== 'TRUST_ACTIVATION_WHOLESALE') {
+        throw Errors.conflict('NOT_ACTIVATION_JOURNAL', 'Only trust activation wholesale journals can be reversed here.');
+      }
       if (orig.reversedById) {
         throw Errors.conflict('ALREADY_REVERSED', 'Activation has already been reversed.');
       }
@@ -866,9 +969,6 @@ export class PaymentsService {
       const now = new Date();
 
       // Reverse wallet lines: refund debit to available; cancel pending margins cleanly OR issue IOU if released!
-      const partnerByWalletId = new Map<string, string>();
-      for (const [pid, w] of lockedWallets.entries()) partnerByWalletId.set(w.id, pid);
-
       const results = [];
       for (const wl of walletLines) {
         const wallet = Array.from(lockedWallets.values()).find((w) => w.id === wl.walletId);
@@ -889,9 +989,20 @@ export class PaymentsService {
             });
             results.push({ walletId: wallet.id, action: 'PENDING_CANCELLED', amountMinor: wl.amountMinor.toString() });
           } else {
+            if (wallet.iou_cap_minor > 0n && wallet.iou_balance_minor + wl.amountMinor > wallet.iou_cap_minor) {
+              throw Errors.conflict(
+                'IOU_CAP_EXCEEDED',
+                `Reversal would push wallet IOU balance (${wallet.iou_balance_minor + wl.amountMinor}) above cap (${wallet.iou_cap_minor}).`,
+              );
+            }
+            const clearPending = !wl.releasedAt && wallet.pending_balance_minor >= wl.amountMinor ? wl.amountMinor : 0n;
             await tx.partnerWallet.update({
               where: { id: wallet.id },
-              data: { iouBalanceMinor: { increment: wl.amountMinor }, version: { increment: 1 } },
+              data: {
+                iouBalanceMinor: { increment: wl.amountMinor },
+                ...(clearPending > 0n ? { pendingBalanceMinor: { decrement: clearPending } } : {}),
+                version: { increment: 1 },
+              },
             });
             results.push({ walletId: wallet.id, action: 'IOU_CHARGED', amountMinor: wl.amountMinor.toString() });
           }

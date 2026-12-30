@@ -48,6 +48,10 @@ function PlatformContent() {
   const [slug, setSlug] = React.useState('');
   const [ownerEmail, setOwnerEmail] = React.useState('');
   const [ownerName, setOwnerName] = React.useState('');
+  const [branchName, setBranchName] = React.useState('Head Office');
+  const [timezone, setTimezone] = React.useState('UTC');
+  const [currency, setCurrency] = React.useState('USD');
+  const [locale, setLocale] = React.useState('en');
   const [ownerPassword, setOwnerPassword] = React.useState('');
 
   const tenantsQuery = useQuery({
@@ -81,6 +85,10 @@ function PlatformContent() {
         slug,
         ownerEmail,
         ownerName,
+        branchName: branchName.trim() || 'Head Office',
+        timezone: timezone.trim() || 'UTC',
+        currency: currency.trim().toUpperCase() || 'USD',
+        locale: locale.trim() || 'en',
         ...(ownerPassword.trim() ? { ownerPassword: ownerPassword.trim() } : {}),
       });
       setCreatedResult({
@@ -163,9 +171,39 @@ function PlatformContent() {
                 key: 'actions',
                 header: '',
                 render: (r) => (
-                  <Button type="button" variant="secondary" size="sm" onClick={() => setSwitchTarget(r)}>
-                    Enter workspace
-                  </Button>
+                  <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                    {r.status === 'ACTIVE' ? (
+                      <Button type="button" variant="secondary" size="sm" onClick={() => setSwitchTarget(r)}>
+                        Enter workspace
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant={r.status === 'ACTIVE' ? 'danger' : 'secondary'}
+                      size="sm"
+                      onClick={async () => {
+                        const next = r.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
+                        if (
+                          next === 'SUSPENDED' &&
+                          !window.confirm(`Suspend ${r.name}? Active staff sessions for this ISP will be revoked.`)
+                        ) {
+                          return;
+                        }
+                        try {
+                          await api.patch(`/tenants/${r.id}`, { status: next });
+                          await qc.invalidateQueries({ queryKey: ['platform', 'tenants'] });
+                          toast.push(
+                            next === 'SUSPENDED' ? `${r.name} suspended.` : `${r.name} reactivated.`,
+                            'success',
+                          );
+                        } catch (err) {
+                          toast.push(err instanceof Error ? err.message : 'Status update failed', 'error');
+                        }
+                      }}
+                    >
+                      {r.status === 'ACTIVE' ? 'Suspend' : 'Reactivate'}
+                    </Button>
+                  </div>
                 ),
               },
             ]}
@@ -259,10 +297,15 @@ function PlatformContent() {
               value={ownerEmail}
               onChange={(e) => setOwnerEmail(e.target.value)}
             />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <Input label="Head Office Name" value={branchName} onChange={(e) => setBranchName(e.target.value)} />
+              <Input label="Timezone" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Asia/Karachi" />
+              <Input label="Currency (3-letter)" value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} maxLength={3} />
+              <Input label="Locale" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en" />
+            </div>
             <Input
-              label="Owner Password (min 10 chars — no SMTP needed)"
+              label="Owner Password (optional — leave blank for invite link)"
               type="password"
-              required
               minLength={10}
               value={ownerPassword}
               onChange={(e) => setOwnerPassword(e.target.value)}

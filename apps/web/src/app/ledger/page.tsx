@@ -33,13 +33,14 @@ interface ExceptionRow {
   status: string;
 }
 
-function LedgerContent() {
+function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [tab, setTab] = React.useState('tb');
+  const [tab, setTab] = React.useState(canReadReports ? 'tb' : 'journals');
 
   const tbQuery = useQuery({
     queryKey: ['reports', 'tb'],
+    enabled: canReadReports && tab === 'tb',
     queryFn: async () =>
       (
         await api.get<{
@@ -54,22 +55,20 @@ function LedgerContent() {
   });
   const exQuery = useQuery({
     queryKey: ['reconciliation', 'exceptions'],
-    enabled: tab === 'recon',
+    enabled: canReadReports && tab === 'recon',
     queryFn: async () => (await api.get<{ data: ExceptionRow[] }>('/reconciliation/exceptions')).data,
   });
+
+  const tabs = [
+    ...(canReadReports ? [{ id: 'tb', label: 'Trial Balance' }] : []),
+    { id: 'journals', label: 'Journal Entries' },
+    ...(canReadReports ? [{ id: 'recon', label: 'Reconciliation' }] : []),
+  ];
 
   return (
     <div>
       <h1 style={{ margin: '0 0 14px', fontSize: 22 }}>{t.ledger.title}</h1>
-      <Tabs
-        activeId={tab}
-        onChange={setTab}
-        items={[
-          { id: 'tb', label: 'Trial Balance' },
-          { id: 'journals', label: 'Journal Entries' },
-          { id: 'recon', label: 'Reconciliation' },
-        ]}
-      />
+      <Tabs activeId={tab} onChange={setTab} items={tabs} />
       {tab === 'tb' ? (
         <Card>
           <div style={{ marginBottom: 10, fontSize: 13 }}>
@@ -116,11 +115,18 @@ function LedgerContent() {
               type="button"
               size="sm"
               onClick={async () => {
-                const res = (
-                  await api.post<{ data: { checkedWallets: number; exceptionsCreated: number } }>('/reconciliation/run')
-                ).data;
-                await qc.invalidateQueries({ queryKey: ['reconciliation'] });
-                toast.push(`Checked ${res.checkedWallets} wallet(s); ${res.exceptionsCreated} exception(s) found.`, 'info');
+                try {
+                  const res = (
+                    await api.post<{ data: { checkedWallets: number; exceptionsCreated: number } }>('/reconciliation/run')
+                  ).data;
+                  await qc.invalidateQueries({ queryKey: ['reconciliation'] });
+                  toast.push(
+                    `Checked ${res.checkedWallets} wallet(s); ${res.exceptionsCreated} exception(s) found.`,
+                    'info',
+                  );
+                } catch (err) {
+                  toast.push(err instanceof Error ? err.message : 'Reconciliation check failed', 'error');
+                }
               }}
             >
               Run Reconciliation Check
@@ -143,5 +149,5 @@ function LedgerContent() {
 }
 
 export default function LedgerPage() {
-  return <AppShell>{() => <LedgerContent />}</AppShell>;
+  return <AppShell>{(me) => <LedgerContent canReadReports={me.permissions.includes('finance.report.read')} />}</AppShell>;
 }

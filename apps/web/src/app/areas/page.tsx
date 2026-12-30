@@ -199,6 +199,7 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
   }
 
   async function handleDeleteArea(node: AreaNode) {
+    if (!window.confirm(`Delete area "${node.name}"?`)) return;
     try {
       await api.delete(`/areas/${node.id}`);
       await refreshAreas();
@@ -329,6 +330,7 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
                     size="sm"
                     variant="danger"
                     onClick={async () => {
+                      if (!window.confirm(`Delete area group "${g.name}"?`)) return;
                       try {
                         await api.delete(`/areas/groups/${g.id}`);
                         await refreshAreas();

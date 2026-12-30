@@ -10,7 +10,27 @@ import type { AuthContext } from '../common/auth-context';
 import { Errors } from '../common/errors';
 import { decodeCursor, listQuerySchema, paged } from '../common/pagination';
 import { isUniqueViolation } from '../common/prisma-errors';
+import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
+
+export const updateTenantSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Name is too short.').max(100).optional(),
+    status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
+  })
+  .refine((v) => v.name !== undefined || v.status !== undefined, 'Provide a name or status to update.');
+
+const listTenantsQuerySchema = listQuerySchema.extend({
+  status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
+  q: z.string().trim().max(100).optional(),
+});
+
+const platformAuditQuerySchema = listQuerySchema.extend({
+  tenantId: z.string().uuid().optional(),
+  action: z.string().trim().min(1).max(100).optional(),
+  outcome: z.enum(['SUCCESS', 'DENIED']).optional(),
+  correlationId: z.string().trim().min(1).max(120).optional(),
+});
 
 export const createTenantSchema = z.object({
   name: z.string().trim().min(2, 'Name is too short.').max(100),
@@ -97,10 +117,10 @@ export class TenantService {
             },
           });
         } else if (directMode && !ownerWasActive && passwordHash) {
-          user = await tx.user.update({
-            where: { id: user.id },
-            data: { status: 'ACTIVE', passwordHash },
-          });
+          throw Errors.conflict(
+            'OWNER_INVITED_EXISTS',
+            'An invited account with that email already exists. Leave Owner Password blank to send a workspace invite instead.',
+          );
         }
         const membership = await tx.userMembership.create({
           data: {
@@ -214,8 +234,20 @@ export class TenantService {
   }
 
   async listTenants(rawQuery: unknown) {
-    const query = listQuerySchema.parse(rawQuery ?? {});
+    const query = parseWith(listTenantsQuerySchema, rawQuery ?? {});
+    const where = {
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.q
+        ? {
+            OR: [
+              { name: { contains: query.q, mode: 'insensitive' as const } },
+              { slug: { contains: query.q, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+    };
     const rows = await this.db.admin.tenant.findMany({
+      where,
       take: query.limit + 1,
       ...(query.cursor ? { cursor: { id: decodeCursor(query.cursor) }, skip: 1 } : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -223,6 +255,7 @@ export class TenantService {
         _count: { select: { branches: true, memberships: true } },
         memberships: {
           where: { parentMembershipId: null },
+          orderBy: { createdAt: 'asc' },
           take: 1,
           include: { user: { select: { email: true, name: true } } },
         },
@@ -242,6 +275,83 @@ export class TenantService {
       query.limit,
     );
     return page;
+  }
+
+  async getTenant(id: string) {
+    const t = await this.db.admin.tenant.findUnique({
+      where: { id },
+      include: {
+        _count: { select: { branches: true, memberships: true } },
+        memberships: {
+          where: { parentMembershipId: null },
+          orderBy: { createdAt: 'asc' },
+          take: 1,
+          include: { user: { select: { email: true, name: true } } },
+        },
+      },
+    });
+    if (!t) throw Errors.notFound('TENANT_NOT_FOUND', 'ISP workspace not found.');
+    return {
+      data: {
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        status: t.status,
+        createdAt: t.createdAt,
+        branchCount: t._count.branches,
+        staffCount: t._count.memberships,
+        owner: t.memberships[0] ? { email: t.memberships[0].user.email, name: t.memberships[0].user.name } : null,
+      },
+    };
+  }
+
+  async updateTenant(id: string, input: z.infer<typeof updateTenantSchema>, actor: PlatformActor) {
+    return this.db.admin.$transaction(async (tx) => {
+      const before = await tx.tenant.findUnique({ where: { id } });
+      if (!before) throw Errors.notFound('TENANT_NOT_FOUND', 'ISP workspace not found.');
+      const updated = await tx.tenant.update({
+        where: { id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+        },
+      });
+      if (input.status === 'SUSPENDED' && before.status !== 'SUSPENDED') {
+        await tx.session.updateMany({
+          where: { tenantId: id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+      await writeAudit(tx, {
+        tenantId: id,
+        actorType: 'PLATFORM_OWNER',
+        actorUserId: actor.userId,
+        action:
+          input.status === 'SUSPENDED' && before.status !== 'SUSPENDED'
+            ? 'tenant.suspended'
+            : input.status === 'ACTIVE' && before.status !== 'ACTIVE'
+              ? 'tenant.reactivated'
+              : 'tenant.updated',
+        resourceType: 'tenant',
+        resourceId: id,
+        ip: actor.ip,
+        userAgent: actor.userAgent,
+        correlationId: actor.requestId,
+        metadata: {
+          before: { name: before.name, status: before.status },
+          after: { name: updated.name, status: updated.status },
+        },
+      });
+      return {
+        data: {
+          id: updated.id,
+          name: updated.name,
+          slug: updated.slug,
+          status: updated.status,
+          createdAt: updated.createdAt,
+        },
+      };
+    });
   }
 
   async switchTenantContext(auth: AuthContext, tenantId: string, reason: string) {
@@ -384,8 +494,14 @@ export class TenantService {
   }
 
   async platformAudit(rawQuery: unknown) {
-    const query = listQuerySchema.parse(rawQuery ?? {});
+    const query = parseWith(platformAuditQuerySchema, rawQuery ?? {});
     const rows = await this.db.admin.auditEvent.findMany({
+      where: {
+        ...(query.tenantId ? { tenantId: query.tenantId } : {}),
+        ...(query.action ? { action: query.action } : {}),
+        ...(query.outcome ? { outcome: query.outcome } : {}),
+        ...(query.correlationId ? { correlationId: query.correlationId } : {}),
+      },
       take: query.limit + 1,
       ...(query.cursor ? { cursor: { id: decodeCursor(query.cursor) }, skip: 1 } : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

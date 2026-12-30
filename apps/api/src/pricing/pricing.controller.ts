@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Post, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
@@ -11,6 +12,16 @@ import {
   resolvePriceSchema,
 } from './pricing.service';
 
+const resellerListQuerySchema = z.object({
+  resellerRef: z.string().uuid().optional(),
+  packageId: z.string().uuid().optional(),
+});
+
+const customerAgreementQuerySchema = z.object({
+  subscriberRef: z.string().uuid().optional(),
+  packageId: z.string().uuid().optional(),
+});
+
 @ApiTags('Pricing & Proration')
 @ApiCookieAuth('isp_session')
 @Controller('pricing')
@@ -20,12 +31,9 @@ export class PricingController {
   @Get('reseller-assignments')
   @RequirePermission('catalog.package.read')
   @ApiOperation({ summary: 'List reseller package wholesale + assigned retail rates' })
-  listResellerAssignments(
-    @CurrentAuth() auth: AuthContext,
-    @Query('resellerRef') resellerRef?: string,
-    @Query('packageId') packageId?: string,
-  ) {
-    return this.pricing.listResellerAssignments(auth, { resellerRef, packageId });
+  listResellerAssignments(@CurrentAuth() auth: AuthContext, @Query() rawQuery: Record<string, unknown>) {
+    const q = parseWith(resellerListQuerySchema, rawQuery ?? {});
+    return this.pricing.listResellerAssignments(auth, q);
   }
 
   @Post('reseller-assignments')
@@ -38,12 +46,9 @@ export class PricingController {
   @Get('customer-agreements')
   @RequirePermission('catalog.package.read')
   @ApiOperation({ summary: 'List effective-dated customer price agreements' })
-  listCustomerAgreements(
-    @CurrentAuth() auth: AuthContext,
-    @Query('subscriberRef') subscriberRef?: string,
-    @Query('packageId') packageId?: string,
-  ) {
-    return this.pricing.listCustomerAgreements(auth, { subscriberRef, packageId });
+  listCustomerAgreements(@CurrentAuth() auth: AuthContext, @Query() rawQuery: Record<string, unknown>) {
+    const q = parseWith(customerAgreementQuerySchema, rawQuery ?? {});
+    return this.pricing.listCustomerAgreements(auth, q);
   }
 
   @Post('customer-agreements')

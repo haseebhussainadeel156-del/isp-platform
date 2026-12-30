@@ -1,8 +1,16 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
+
+const listJournalsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+const reverseJournalBodySchema = z.object({
+  reason: z.string().trim().min(3).max(400).default('Manual reversal'),
+});
 import {
   LedgerService,
   closePeriodSchema,
@@ -70,8 +78,9 @@ export class LedgerController {
 
   @Get('ledger/journals')
   @RequirePermission('finance.journal.read')
-  listJournals(@CurrentAuth() auth: AuthContext, @Query('limit') limit?: string) {
-    return this.ledger.listJournals(auth, limit ? Number(limit) : 50);
+  listJournals(@CurrentAuth() auth: AuthContext, @Query() rawQuery: Record<string, unknown>) {
+    const q = parseWith(listJournalsQuerySchema, rawQuery ?? {});
+    return this.ledger.listJournals(auth, q.limit);
   }
 
   @Get('ledger/journals/:id')
@@ -94,8 +103,8 @@ export class LedgerController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    const reason = typeof (body as { reason?: unknown })?.reason === 'string' ? (body as { reason: string }).reason : 'Manual reversal';
-    return this.ledger.reverseJournal(auth, id, reason);
+    const input = parseWith(reverseJournalBodySchema, body ?? {});
+    return this.ledger.reverseJournal(auth, id, input.reason);
   }
 
   // Reports

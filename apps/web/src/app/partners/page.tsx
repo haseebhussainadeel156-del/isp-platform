@@ -66,6 +66,7 @@ function PartnersContent({
   const qc = useQueryClient();
   const toast = useToast();
   const [open, setOpen] = React.useState(false);
+  const [tierFilter, setTierFilter] = React.useState('ALL');
   const [selected, setSelected] = React.useState<PartnerRow | null>(null);
   const [tab, setTab] = React.useState('wallet');
 
@@ -75,8 +76,8 @@ function PartnersContent({
   const [parentPartnerId, setParentPartnerId] = React.useState('');
 
   const [assignPkgId, setAssignPkgId] = React.useState('');
-  const [wholesaleMinor, setWholesaleMinor] = React.useState('1800');
-  const [resellerRetailMinor, setResellerRetailMinor] = React.useState('2800');
+  const [wholesaleMinor, setWholesaleMinor] = React.useState('');
+  const [resellerRetailMinor, setResellerRetailMinor] = React.useState('');
 
   const [reassignOpen, setReassignOpen] = React.useState(false);
   const [reassignParentId, setReassignParentId] = React.useState('');
@@ -128,8 +129,8 @@ function PartnersContent({
     try {
       await api.post(`/partners/${selected.id}/assignments`, {
         packageId: assignPkgId,
-        wholesaleMinor: Number(wholesaleMinor),
-        resellerRetailMinor: resellerRetailMinor.trim() ? Number(resellerRetailMinor) : null,
+        wholesaleMinor: wholesaleMinor.trim(),
+        resellerRetailMinor: resellerRetailMinor.trim() ? resellerRetailMinor.trim() : null,
       });
       await qc.invalidateQueries({ queryKey: ['partners', 'assignments', selected.id] });
       toast.push('Rate assignment saved (whole chain validated).', 'success');
@@ -159,6 +160,7 @@ function PartnersContent({
   }
 
   const partners = listQuery.data ?? [];
+  const filteredPartners = tierFilter === 'ALL' ? partners : partners.filter((p) => p.tier === tierFilter);
 
   return (
     <div>
@@ -171,13 +173,24 @@ function PartnersContent({
         ) : null}
       </div>
 
+      <Tabs
+        activeId={tierFilter}
+        onChange={setTierFilter}
+        items={[
+          { id: 'ALL', label: `All (${partners.length})` },
+          { id: 'FRANCHISE', label: `Franchises (${partners.filter((p) => p.tier === 'FRANCHISE').length})` },
+          { id: 'DEALER', label: `Dealers (${partners.filter((p) => p.tier === 'DEALER').length})` },
+          { id: 'SUB_DEALER', label: `Sub-Dealers (${partners.filter((p) => p.tier === 'SUB_DEALER').length})` },
+        ]}
+      />
+
       {listQuery.isError ? (
         <ErrorState message="Could not load partners." onRetry={() => void listQuery.refetch()} />
       ) : (
         <Table
           loading={listQuery.isLoading}
-          rows={partners}
-          emptyText="No partners yet. Create a Franchise to start Model A hierarchy."
+          rows={filteredPartners}
+          emptyText="No partners in this tier yet."
           columns={[
             { key: 'name', header: 'Name', render: (p) => <strong>{p.name}</strong> },
             { key: 'code', header: 'Code', render: (p) => p.code },
@@ -192,7 +205,17 @@ function PartnersContent({
               key: 'act',
               header: '',
               render: (p) => (
-                <Button type="button" size="sm" variant="secondary" onClick={() => setSelected(p)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setAssignPkgId('');
+                    setWholesaleMinor('');
+                    setResellerRetailMinor('');
+                    setSelected(p);
+                  }}
+                >
                   Manage
                 </Button>
               ),
@@ -232,10 +255,13 @@ function PartnersContent({
               activeId={tab}
               onChange={setTab}
               items={[
-                { id: 'wallet', label: 'Wallet Statement (Phase 3 Shell)' },
+                { id: 'wallet', label: 'Wallet Statement' },
                 { id: 'rates', label: 'Package Rate Assignments' },
               ]}
             />
+            {tab === 'wallet' && walletQuery.isError ? (
+              <ErrorState message="Could not load wallet statement." onRetry={() => void walletQuery.refetch()} />
+            ) : null}
             {tab === 'wallet' && walletQuery.data ? (
               <div>
                 <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginBottom: 10 }}>
@@ -248,7 +274,7 @@ function PartnersContent({
                   <span>IOU: <strong>{walletQuery.data.wallet.iouBalanceMinor}</strong></span>
                 </div>
                 {walletQuery.data.lines.length === 0 ? (
-                  <EmptyState message="No wallet journal lines yet. Postings begin in Phase 3." />
+                  <EmptyState message="No wallet journal lines yet." />
                 ) : (
                   <Table
                     rows={walletQuery.data.lines}
@@ -263,6 +289,9 @@ function PartnersContent({
             ) : null}
 
             {tab === 'rates' ? (
+              assignmentsQuery.isError ? (
+                <ErrorState message="Could not load rate assignments." onRetry={() => void assignmentsQuery.refetch()} />
+              ) : (
               <div>
                 {assignmentsQuery.data ? (
                   <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
@@ -312,6 +341,7 @@ function PartnersContent({
                   </form>
                 ) : null}
               </div>
+              )
             ) : null}
           </Card>
         </div>

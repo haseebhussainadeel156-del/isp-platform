@@ -1,4 +1,5 @@
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import { timingSafeEqual } from 'node:crypto';
+import { CanActivate, ExecutionContext, Injectable, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { getEnv } from '@isp/config';
@@ -11,12 +12,30 @@ import type { AuthContext } from '../common/auth-context';
 import { IS_PUBLIC_KEY, PERMISSION_KEY, PLATFORM_ONLY_KEY, clientIp, userAgentOf } from '../common/decorators';
 import { AppError, Errors } from '../common/errors';
 
-function extractToken(req: Request): string | null {
+function extractToken(req: Request): { token: string; source: 'bearer' | 'cookie' } | null {
   const header = req.headers.authorization;
-  if (header && header.startsWith('Bearer ')) return header.slice(7).trim() || null;
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice(7).trim();
+    return token ? { token, source: 'bearer' } : null;
+  }
   const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
   const cookie = cookies?.isp_session;
-  return typeof cookie === 'string' && cookie.length > 0 ? cookie : null;
+  return typeof cookie === 'string' && cookie.length > 0 ? { token: cookie, source: 'cookie' } : null;
+}
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function csrfValid(req: Request): boolean {
+  const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+  const cookieCsrf = cookies?.isp_csrf;
+  const headerCsrf = req.headers['x-csrf-token'];
+  const headerVal = Array.isArray(headerCsrf) ? headerCsrf[0] : headerCsrf;
+  if (typeof cookieCsrf !== 'string' || !cookieCsrf || typeof headerVal !== 'string' || !headerVal) {
+    return false;
+  }
+  const a = Buffer.from(cookieCsrf);
+  const b = Buffer.from(headerVal);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
@@ -30,6 +49,8 @@ function extractToken(req: Request): string | null {
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
+  private readonly logger = new Logger(AuthGuard.name);
+
   constructor(
     private readonly db: DatabaseService,
     private readonly rbac: RbacService,
@@ -44,10 +65,13 @@ export class AuthGuard implements CanActivate {
 
     const req = context.switchToHttp().getRequest<Request>();
     const env = getEnv();
-    const token = extractToken(req);
-    if (!token) throw Errors.unauthorised();
+    const extracted = extractToken(req);
+    if (!extracted) throw Errors.unauthorised();
+    if (extracted.source === 'cookie' && STATE_CHANGING_METHODS.has(req.method.toUpperCase()) && !csrfValid(req)) {
+      throw Errors.forbidden('CSRF_INVALID', 'Missing or invalid CSRF token. Please refresh and try again.');
+    }
 
-    const payload: SessionTokenPayload | null = verifySessionToken(token, env.JWT_SECRET);
+    const payload: SessionTokenPayload | null = verifySessionToken(extracted.token, env.JWT_SECRET);
     if (!payload) throw Errors.unauthorised('SESSION_INVALID', 'Your session is not valid. Please log in again.');
 
     const session = await this.db.admin.session.findFirst({
@@ -125,6 +149,7 @@ export class AuthGuard implements CanActivate {
       }
       const membership = await this.db.admin.userMembership.findFirst({
         where: { id: payload.mid, tenantId: payload.tid, userId: user.id },
+        include: { tenant: { select: { status: true } } },
       });
       if (!membership || membership.status !== 'ACTIVE') {
         await this.safeAudit(req, {
@@ -140,6 +165,17 @@ export class AuthGuard implements CanActivate {
           'MEMBERSHIP_INACTIVE',
           'Your access to this ISP is not active. Contact your administrator.',
         );
+      }
+      if (membership.tenant.status !== 'ACTIVE') {
+        await this.safeAudit(req, {
+          tenantId: payload.tid,
+          actorUserId: user.id,
+          actorMembershipId: payload.mid,
+          action: 'authorization.denied',
+          reason: 'tenant_suspended',
+          requiredPermission: null,
+        });
+        throw Errors.forbidden('TENANT_SUSPENDED', 'This ISP workspace is currently suspended.');
       }
       const { effective } = await this.rbac.effectiveFor(membership.id, membership.tenantId);
       auth = {
@@ -241,8 +277,9 @@ export class AuthGuard implements CanActivate {
         correlationId: req.requestId,
         metadata: { reason: input.reason, requiredPermission: input.requiredPermission },
       });
-    } catch {
-      // Audit failure must never turn a 403 into a 500. Auditing is best-effort here.
+    } catch (err) {
+      // Audit failure must never turn a 403 into a 500, but must never be silently invisible.
+      this.logger.warn(`Failed to write denied-authorization audit event: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }

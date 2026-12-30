@@ -342,7 +342,7 @@ export class PoliciesService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'radius_policy.updated',
@@ -356,7 +356,9 @@ export class PoliciesService {
           after: { name: updated.name, status: updated.status, overlapStrategy: updated.overlapStrategy },
         },
       });
-      return { data: updated };
+      const { tenantId: _omitTenant, ...safePolicy } = updated;
+      void _omitTenant;
+      return { data: safePolicy };
     });
   }
 

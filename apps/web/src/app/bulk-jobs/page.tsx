@@ -18,10 +18,20 @@ interface BulkJobRow {
   createdAt: string;
 }
 
-function BulkJobsContent() {
+function BulkJobsContent({
+  canSuspend,
+  canTerminate,
+  canUpdate,
+}: {
+  canSuspend: boolean;
+  canTerminate: boolean;
+  canUpdate: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
-  const [jobType, setJobType] = React.useState('BULK_SUSPEND');
+  const canRunType = (type: string) =>
+    type === 'BULK_SUSPEND' ? canSuspend : type === 'BULK_TERMINATE' ? canTerminate : canUpdate;
+  const [jobType, setJobType] = React.useState(canSuspend ? 'BULK_SUSPEND' : canTerminate ? 'BULK_TERMINATE' : 'BULK_OWNER_CHANGE');
   const [statusFilter, setStatusFilter] = React.useState('ACTIVE');
 
   const query = useQuery({
@@ -45,9 +55,15 @@ function BulkJobsContent() {
     }
   }
 
-  async function handleRun(id: string) {
+  async function handleRun(job: BulkJobRow) {
+    if (
+      (job.jobType === 'BULK_TERMINATE' || job.jobType === 'BULK_SUSPEND') &&
+      !window.confirm(`Execute ${job.jobType} on ${job.totalCount} subscriber(s)?`)
+    ) {
+      return;
+    }
     try {
-      await api.post(`/bulk-jobs/${id}/run`, { batchSize: 50 });
+      await api.post(`/bulk-jobs/${job.id}/run`, { batchSize: 50 });
       await qc.invalidateQueries({ queryKey: ['bulk-jobs'] });
       toast.push('Bulk job executed.', 'success');
     } catch (err) {
@@ -56,6 +72,7 @@ function BulkJobsContent() {
   }
 
   async function handleCancel(id: string) {
+    if (!window.confirm('Cancel remaining pending items in this bulk job?')) return;
     try {
       await api.post(`/bulk-jobs/${id}/cancel`);
       await qc.invalidateQueries({ queryKey: ['bulk-jobs'] });
@@ -75,8 +92,8 @@ function BulkJobsContent() {
             value={jobType}
             onChange={(e) => setJobType(e.target.value)}
             options={[
-              { value: 'BULK_SUSPEND', label: 'Bulk Suspend' },
-              { value: 'BULK_TERMINATE', label: 'Bulk Terminate' },
+              ...(canSuspend ? [{ value: 'BULK_SUSPEND', label: 'Bulk Suspend' }] : []),
+              ...(canTerminate ? [{ value: 'BULK_TERMINATE', label: 'Bulk Terminate' }] : []),
             ]}
           />
           <Select
@@ -89,7 +106,9 @@ function BulkJobsContent() {
               { value: 'SUSPENDED', label: 'Suspended' },
             ]}
           />
-          <Button type="submit">Preview Affected Count</Button>
+          <Button type="submit" disabled={!canSuspend && !canTerminate}>
+            Preview Affected Count
+          </Button>
         </form>
       </Card>
 
@@ -119,12 +138,12 @@ function BulkJobsContent() {
               header: '',
               render: (j) => (
                 <div style={{ display: 'flex', gap: 6 }}>
-                  {j.status === 'PREVIEW' ? (
-                    <Button type="button" size="sm" onClick={() => void handleRun(j.id)}>
+                  {j.status === 'PREVIEW' && canRunType(j.jobType) ? (
+                    <Button type="button" size="sm" onClick={() => void handleRun(j)}>
                       Run
                     </Button>
                   ) : null}
-                  {j.status === 'PREVIEW' || j.status === 'RUNNING' ? (
+                  {(j.status === 'PREVIEW' || j.status === 'RUNNING') && canRunType(j.jobType) ? (
                     <Button type="button" size="sm" variant="danger" onClick={() => void handleCancel(j.id)}>
                       Cancel
                     </Button>
@@ -140,5 +159,15 @@ function BulkJobsContent() {
 }
 
 export default function BulkJobsPage() {
-  return <AppShell>{() => <BulkJobsContent />}</AppShell>;
+  return (
+    <AppShell>
+      {(me) => (
+        <BulkJobsContent
+          canSuspend={me.permissions.includes('subscriber.service.suspend')}
+          canTerminate={me.permissions.includes('subscriber.subscriber.terminate')}
+          canUpdate={me.permissions.includes('subscriber.subscriber.update')}
+        />
+      )}
+    </AppShell>
+  );
 }

@@ -34,7 +34,15 @@ interface NoticeRow {
   status: string;
 }
 
-function BillingContent({ canIssue, canVoid }: { canIssue: boolean; canVoid: boolean }) {
+function BillingContent({
+  canCreate,
+  canIssue,
+  canVoid,
+}: {
+  canCreate: boolean;
+  canIssue: boolean;
+  canVoid: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = React.useState('invoices');
@@ -112,9 +120,13 @@ function BillingContent({ canIssue, canVoid }: { canIssue: boolean; canVoid: boo
                     type="button"
                     size="sm"
                     onClick={async () => {
-                      await api.post(`/billing/invoices/${i.id}/issue`);
-                      await qc.invalidateQueries({ queryKey: ['billing'] });
-                      toast.push('Invoice issued and posted to ledger.', 'success');
+                      try {
+                        await api.post(`/billing/invoices/${i.id}/issue`);
+                        await qc.invalidateQueries({ queryKey: ['billing'] });
+                        toast.push('Invoice issued and posted to ledger.', 'success');
+                      } catch (err) {
+                        toast.push(err instanceof Error ? err.message : 'Failed to issue invoice', 'error');
+                      }
                     }}
                   >
                     Issue
@@ -126,26 +138,44 @@ function BillingContent({ canIssue, canVoid }: { canIssue: boolean; canVoid: boo
       ) : (
         <div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-            <Button
-              type="button"
-              size="sm"
-              onClick={async () => {
-                const res = (await api.post<{ data: { created: number; skipped: number } }>('/billing/notices/generate', {})).data;
-                await qc.invalidateQueries({ queryKey: ['billing', 'notices'] });
-                toast.push(`Notices generated: ${res.created} created, ${res.skipped} skipped (zero ledger impact).`, 'success');
-              }}
-            >
-              Generate Day-7 Notices
-            </Button>
+            {canCreate ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={async () => {
+                  try {
+                    const res = (
+                      await api.post<{ data: { created: number; skipped: number } }>('/billing/notices/generate', {})
+                    ).data;
+                    await qc.invalidateQueries({ queryKey: ['billing', 'notices'] });
+                    toast.push(
+                      `Notices generated: ${res.created} created, ${res.skipped} skipped (zero ledger impact).`,
+                      'success',
+                    );
+                  } catch (err) {
+                    toast.push(err instanceof Error ? err.message : 'Notice generation failed', 'error');
+                  }
+                }}
+              >
+                Generate Day-7 Notices
+              </Button>
+            ) : null}
             {canVoid ? (
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  const res = (await api.post<{ data: { voidedCount: number } }>('/billing/notices/void-sweep', {})).data;
-                  await qc.invalidateQueries({ queryKey: ['billing', 'notices'] });
-                  toast.push(`Void sweep completed: ${res.voidedCount} notice(s) voided.`, 'info');
+                  if (!window.confirm('Void all eligible expired pro-forma renewal notices?')) return;
+                  try {
+                    const res = (
+                      await api.post<{ data: { voidedCount: number } }>('/billing/notices/void-sweep', {})
+                    ).data;
+                    await qc.invalidateQueries({ queryKey: ['billing', 'notices'] });
+                    toast.push(`Void sweep completed: ${res.voidedCount} notice(s) voided.`, 'info');
+                  } catch (err) {
+                    toast.push(err instanceof Error ? err.message : 'Void sweep failed', 'error');
+                  }
                 }}
               >
                 Month-End Void Sweep
@@ -174,6 +204,7 @@ export default function BillingPage() {
     <AppShell>
       {(me) => (
         <BillingContent
+          canCreate={me.permissions.includes('billing.invoice.create')}
           canIssue={me.permissions.includes('billing.invoice.issue')}
           canVoid={me.permissions.includes('billing.invoice.void')}
         />

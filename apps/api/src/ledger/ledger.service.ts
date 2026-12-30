@@ -478,19 +478,33 @@ export class LedgerService {
     const tb = (await this.trialBalance(auth)).data;
     let revenue = 0n;
     let expenses = 0n;
+    let contra = 0n;
     for (const r of tb.rows) {
       const d = BigInt(r.debitMinor);
       const c = BigInt(r.creditMinor);
       if (r.accountType === 'REVENUE') revenue += c - d;
+      if (r.accountType === 'CONTRA') contra += c - d;
       if (r.accountType === 'EXPENSE') expenses += d - c;
     }
+    // Report cash-collected basis alongside GL accrual figures until full cash-basis subledger recognition lands.
+    const cashPayments = await this.db.withTenant(auth.tenantId!, async (tx) => {
+      const agg = await tx.payment.aggregate({
+        where: { tenantId: auth.tenantId!, status: 'SUCCEEDED' },
+        _sum: { amountMinor: true },
+      });
+      return agg._sum.amountMinor ?? 0n;
+    });
+    const netRevenue = revenue + contra;
     return {
       data: {
         asOf: tb.asOf,
         basis: 'CASH_BASIS_C15',
-        revenueMinor: revenue.toString(),
+        cashCollectedMinor: cashPayments.toString(),
+        revenueMinor: netRevenue.toString(),
+        contraMinor: contra.toString(),
         expensesMinor: expenses.toString(),
-        profitMinor: (revenue - expenses).toString(),
+        profitMinor: (cashPayments - expenses).toString(),
+        accrualProfitMinor: (netRevenue - expenses).toString(),
       },
     };
   }
@@ -500,19 +514,29 @@ export class LedgerService {
     let assets = 0n;
     let liabilities = 0n;
     let equity = 0n;
+    let revenue = 0n;
+    let contra = 0n;
+    let expenses = 0n;
     for (const r of tb.rows) {
       const d = BigInt(r.debitMinor);
       const c = BigInt(r.creditMinor);
       if (r.accountType === 'ASSET') assets += d - c;
       if (r.accountType === 'LIABILITY') liabilities += c - d;
       if (r.accountType === 'EQUITY') equity += c - d;
+      if (r.accountType === 'REVENUE') revenue += c - d;
+      if (r.accountType === 'CONTRA') contra += c - d;
+      if (r.accountType === 'EXPENSE') expenses += d - c;
     }
+    const retainedEarnings = revenue + contra - expenses;
+    const totalEquity = equity + retainedEarnings;
     return {
       data: {
         asOf: tb.asOf,
         assetsMinor: assets.toString(),
         liabilitiesMinor: liabilities.toString(),
-        equityMinor: equity.toString(),
+        equityMinor: totalEquity.toString(),
+        retainedEarningsMinor: retainedEarnings.toString(),
+        balanced: assets === liabilities + totalEquity,
       },
     };
   }
@@ -587,6 +611,16 @@ export class LedgerService {
         const diff = actual - expected;
 
         if (diff !== 0n) {
+          const existingOpen = await tx.reconciliationException.findFirst({
+            where: {
+              tenantId: auth.tenantId!,
+              checkType: 'WALLET_VS_JOURNAL',
+              resourceType: 'partner_wallet',
+              resourceId: w.id,
+              status: 'OPEN',
+            },
+          });
+          if (existingOpen) continue;
           const ex = await tx.reconciliationException.create({
             data: {
               tenantId: auth.tenantId!,
@@ -603,6 +637,20 @@ export class LedgerService {
           createdExceptions.push(ex);
         }
       }
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'reconciliation.run',
+        resourceType: 'reconciliation',
+        resourceId: auth.tenantId,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { checkedWallets: wallets.length, exceptionsCreated: createdExceptions.length },
+      });
 
       return {
         data: {

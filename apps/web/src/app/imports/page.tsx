@@ -132,9 +132,13 @@ function ImportsContent() {
                     type="button"
                     size="sm"
                     onClick={async () => {
-                      await api.post(`/imports/${j.id}/execute`, { batchSize: 100 });
-                      await qc.invalidateQueries({ queryKey: ['imports'] });
-                      toast.push('Import executed.', 'success');
+                      try {
+                        await api.post(`/imports/${j.id}/execute`, { batchSize: 100 });
+                        await qc.invalidateQueries({ queryKey: ['imports'] });
+                        toast.push('Import executed.', 'success');
+                      } catch (err) {
+                        toast.push(err instanceof Error ? err.message : 'Import execution failed', 'error');
+                      }
                     }}
                   >
                     Execute
@@ -145,9 +149,13 @@ function ImportsContent() {
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
-                      await api.post(`/imports/${j.id}/retry-failed`, { batchSize: 100 });
-                      await qc.invalidateQueries({ queryKey: ['imports'] });
-                      toast.push('Retried failed rows.', 'info');
+                      try {
+                        await api.post(`/imports/${j.id}/retry-failed`, { batchSize: 100 });
+                        await qc.invalidateQueries({ queryKey: ['imports'] });
+                        toast.push('Retried failed rows.', 'info');
+                      } catch (err) {
+                        toast.push(err instanceof Error ? err.message : 'Retry failed', 'error');
+                      }
                     }}
                   >
                     Retry Failed

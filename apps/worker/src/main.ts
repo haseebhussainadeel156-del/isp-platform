@@ -31,21 +31,33 @@ async function bootstrap(): Promise<void> {
   const dlq = createDeadLetterQueue(producerRedis);
   const limiter = new TenantConcurrencyLimiter(MAX_PER_TENANT);
 
-  const makeProcessor = () => async (job: { data: OutboxJobData; attemptsMade: number }) => {
-    const tenantId = job.data.tenantId;
-    if (!limiter.tryAcquire(tenantId)) {
-      throw new Error(`Tenant concurrency cap (${MAX_PER_TENANT}) reached for ${tenantId ?? 'platform'}; retrying`);
-    }
-    try {
-      const outcome = await handleOutboxEvent(admin, job.data);
-      console.log(
-        `[worker] event=${job.data.type} id=${job.data.id} corr=${job.data.correlationId ?? '-'} outcome=${outcome}`,
-      );
-      return outcome;
-    } finally {
-      limiter.release(tenantId);
-    }
-  };
+  const makeProcessor =
+    () =>
+    async (job: {
+      data: OutboxJobData;
+      attemptsMade: number;
+      moveToDelayed?: (timestamp: number, token?: string) => Promise<void>;
+      token?: string;
+    }) => {
+      const tenantId = job.data.tenantId;
+      if (!limiter.tryAcquire(tenantId)) {
+        // Delay backpressure instead of burning retry attempts / sending healthy jobs to DLQ.
+        if (typeof job.moveToDelayed === 'function') {
+          await job.moveToDelayed(Date.now() + 2000, job.token);
+          return 'delayed_throttled';
+        }
+        throw new Error(`Tenant concurrency cap (${MAX_PER_TENANT}) reached for ${tenantId ?? 'platform'}; retrying`);
+      }
+      try {
+        const outcome = await handleOutboxEvent(admin, job.data);
+        console.log(
+          `[worker] event=${job.data.type} id=${job.data.id} corr=${job.data.correlationId ?? '-'} outcome=${outcome}`,
+        );
+        return outcome;
+      } finally {
+        limiter.release(tenantId);
+      }
+    };
 
   const workerOptions = {
     concurrency: 10,

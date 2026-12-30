@@ -66,6 +66,8 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   async function handleLogout() {
     try {
       await api.post('/auth/logout');
+    } catch {
+      // Clear local cache and redirect even if session already expired.
     } finally {
       qc.clear();
       router.replace('/login');
@@ -90,7 +92,8 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
         {navItems
           .filter((item) => item.show)
           .map((item) => {
-            const active = pathname === item.href;
+            const active =
+              pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(`${item.href}/`));
             return (
               <Link key={item.href} href={item.href} className={`isp-nav-link${active ? ' isp-nav-link-active' : ''}`}>
                 {item.label}

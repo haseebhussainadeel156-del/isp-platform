@@ -570,6 +570,25 @@ export class BillingService {
     const invoiceNumber = await this.ledger.nextSequenceTx(tx, auth.tenantId!, 'INV', dueDate.getUTCFullYear());
     const taxMode = taxModeSet.size === 1 ? Array.from(taxModeSet)[0] : 'MIXED';
 
+    const subscription = input.subscriptionId
+      ? await tx.subscription.findFirst({
+          where: { id: input.subscriptionId, tenantId: auth.tenantId! },
+          select: { currency: true, graceDays: true },
+        })
+      : null;
+    const currencySetting = subscription
+      ? null
+      : await tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: 'tenant.currency' } },
+          select: { value: true },
+        });
+    const invoiceCurrency =
+      subscription?.currency ??
+      (typeof currencySetting?.value === 'string' && currencySetting.value.length === 3
+        ? currencySetting.value
+        : 'USD');
+    const graceDays = subscription?.graceDays ?? (sub.creditTermsDays > 0 ? sub.creditTermsDays : 3);
+
     const inv = await tx.invoice.create({
       data: {
         tenantId: auth.tenantId!,
@@ -579,16 +598,16 @@ export class BillingService {
         status: 'DRAFT',
         subscriberId: sub.id,
         subscriptionId: input.subscriptionId ?? null,
-        partnerId: input.partnerId ?? null,
+        partnerId: input.partnerId ?? sub.partnerRef ?? null,
         periodKey: input.periodKey ?? null,
         netAmountMinor: netSum,
         taxAmountMinor: taxSum,
         totalAmountMinor: totalSum,
-        currency: 'USD',
+        currency: invoiceCurrency,
         taxMode,
         taxRateSnapshot: aggregateSnapshot as Prisma.InputJsonValue,
         dueDate,
-        graceEndsAt: new Date(dueDate.getTime() + 3 * 86_400_000),
+        graceEndsAt: new Date(dueDate.getTime() + graceDays * 86_400_000),
         notes: input.notes ?? null,
         lines: { create: lineCreates },
       },
@@ -796,10 +815,35 @@ export class BillingService {
           postedJournalId: entry.id,
           creditForInvoiceId: orig.id,
           notes: reason,
+          lines: {
+            create: orig.lines.map((l) => ({
+              tenant: { connect: { id: auth.tenantId! } },
+              description: `Credit: ${l.description}`,
+              quantity: l.quantity,
+              unitPriceMinor: l.unitPriceMinor,
+              netMinor: l.netMinor,
+              taxMinor: l.taxMinor,
+              totalMinor: l.totalMinor,
+              taxSnapshot: l.taxSnapshot as Prisma.InputJsonValue,
+            })),
+          },
         },
         include: { lines: true, allocations: true },
       });
       await tx.invoice.update({ where: { id: orig.id }, data: { status: 'CREDITED' } });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'invoice.credit_note_created',
+        resourceType: 'invoice',
+        resourceId: cn.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { originalInvoiceId: orig.id, reason, totalAmountMinor: cn.totalAmountMinor.toString() },
+      });
       return { data: this.serializeInvoice(cn) };
     });
   }
@@ -874,6 +918,29 @@ export class BillingService {
       if (inv.status !== 'WRITTEN_OFF') {
         throw Errors.conflict('NOT_WRITTEN_OFF', 'Recovery applies only to WRITTEN_OFF invoices.');
       }
+      const prevJournals = await tx.journalEntry.findMany({
+        where: { tenantId: auth.tenantId!, sourceType: 'BAD_DEBT_RECOVERY', sourceId: inv.id },
+        select: { id: true },
+      });
+      const prevRecoveries =
+        prevJournals.length > 0
+          ? await tx.payment.aggregate({
+              where: {
+                tenantId: auth.tenantId!,
+                method: 'RECOVERY',
+                postedJournalId: { in: prevJournals.map((j) => j.id) },
+              },
+              _sum: { amountMinor: true },
+            })
+          : { _sum: { amountMinor: 0n } };
+      const recoveredSoFar = prevRecoveries._sum.amountMinor ?? 0n;
+      const remainingRecoverable = inv.totalAmountMinor - recoveredSoFar;
+      if (amountMinor > remainingRecoverable) {
+        throw Errors.conflict(
+          'RECOVERY_EXCEEDS_BALANCE',
+          `Recovery amount (${amountMinor}) exceeds remaining written-off balance (${remainingRecoverable}).`,
+        );
+      }
 
       const rcpNumber = await this.ledger.nextSequenceTx(tx, auth.tenantId!, 'RCP', new Date().getUTCFullYear());
       const { entry } = await this.ledger.postJournalTx(tx, {
@@ -918,12 +985,20 @@ export class BillingService {
   }
 
   /** WS-T15: Neutral re-registration indicator — never exposes cross-partner details. */
-  async checkUncollectedHistory(auth: AuthContext, phone: string) {
+  async checkUncollectedHistory(auth: AuthContext, phone: string, identityNumber = '') {
     const phoneNorm = normalizePhone(phone);
-    if (!phoneNorm) return { data: { hasUncollectedHistory: false } };
+    const idNorm = identityNumber.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!phoneNorm && !idNorm) return { data: { hasUncollectedHistory: false } };
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const orClauses: Prisma.SubscriberWhereInput[] = [];
+      if (phoneNorm) orClauses.push({ phoneNormalized: phoneNorm });
+      if (idNorm) orClauses.push({ identityNormalized: idNorm });
       const subs = await tx.subscriber.findMany({
-        where: { tenantId: auth.tenantId!, phoneNormalized: phoneNorm },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(auth.branchId ? { branchId: auth.branchId } : {}),
+          OR: orClauses,
+        },
         select: { id: true },
       });
       if (subs.length === 0) return { data: { hasUncollectedHistory: false } };
@@ -949,16 +1024,21 @@ export class BillingService {
           docType: 'INVOICE',
           status: { in: ['ISSUED', 'PARTIALLY_PAID', 'WRITTEN_OFF'] },
         },
+        include: { allocations: { select: { amountMinor: true } } },
       });
       let fired = 0;
       for (const inv of openInvoices) {
+        const allocated = inv.allocations.reduce((s, a) => s + a.amountMinor, 0n);
+        if (inv.status !== 'WRITTEN_OFF' && allocated >= inv.totalAmountMinor) continue;
         const overdueDays = Math.floor((asOf.getTime() - inv.dueDate.getTime()) / 86_400_000);
+        const graceDate = inv.graceEndsAt ?? new Date(inv.dueDate.getTime() + 3 * 86_400_000);
+        const pastGrace = asOf.getTime() >= graceDate.getTime();
         let stepKey: string | null = null;
         if (overdueDays >= 90) stepKey = 'AGING_90';
         else if (overdueDays >= 60) stepKey = 'AGING_60';
         else if (overdueDays >= 30) stepKey = 'AGING_30';
-        else if (overdueDays >= 3) stepKey = 'GRACE_END';
-        else if (overdueDays === 0) stepKey = 'ON_DUE';
+        else if (inv.status !== 'WRITTEN_OFF' && pastGrace) stepKey = 'GRACE_END';
+        else if (inv.status !== 'WRITTEN_OFF' && overdueDays >= 0) stepKey = 'ON_DUE';
 
         if (!stepKey) continue;
         const exists = await tx.dunningEvent.findUnique({

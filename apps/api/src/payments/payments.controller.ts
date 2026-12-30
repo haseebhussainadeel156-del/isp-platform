@@ -1,8 +1,13 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
+
+const reverseReasonSchema = z.object({
+  reason: z.string().trim().min(3).max(400).default('Admin reversal'),
+});
 import {
   PaymentsService,
   confirmHandoverSchema,
@@ -106,7 +111,7 @@ export class PaymentsController {
     @Param('journalId', new ParseUUIDPipe()) journalId: string,
     @Body() body: unknown,
   ) {
-    const reason = String((body as { reason?: string })?.reason ?? 'Admin reversal');
-    return this.payments.reverseActivation(auth, journalId, reason);
+    const input = parseWith(reverseReasonSchema, body ?? {});
+    return this.payments.reverseActivation(auth, journalId, input.reason);
   }
 }

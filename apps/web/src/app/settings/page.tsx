@@ -80,6 +80,8 @@ function SettingsContent({ canManage }: { canManage: boolean }) {
       {tab === 'entitlements' ? (
         entQuery.isLoading ? (
           <LoadingState />
+        ) : entQuery.isError ? (
+          <ErrorState message="Could not load entitlements." onRetry={() => void entQuery.refetch()} />
         ) : (
           <div className="isp-grid">
             {Object.entries(entQuery.data ?? {}).map(([mod, enabled]) => (
@@ -136,7 +138,34 @@ function SettingEditor({
 }) {
   const isBool = typeof row.value === 'boolean';
   const isNum = typeof row.value === 'number';
-  const [val, setVal] = React.useState(String(row.value));
+  const isObj = typeof row.value === 'object' && row.value !== null;
+  const [val, setVal] = React.useState(isObj ? JSON.stringify(row.value) : String(row.value));
+  const toast = useToast();
+
+  React.useEffect(() => {
+    setVal(isObj ? JSON.stringify(row.value) : String(row.value));
+  }, [row.value, isObj]);
+
+  function handleSave() {
+    if (isNum) {
+      const parsed = Number(val);
+      if (!Number.isFinite(parsed)) {
+        toast.push(`Enter a valid number for ${row.key}.`, 'error');
+        return;
+      }
+      void onSave(row.key, parsed);
+      return;
+    }
+    if (isObj) {
+      try {
+        void onSave(row.key, JSON.parse(val));
+      } catch {
+        toast.push(`Enter valid JSON for ${row.key}.`, 'error');
+      }
+      return;
+    }
+    void onSave(row.key, val);
+  }
 
   return (
     <Card>
@@ -168,7 +197,7 @@ function SettingEditor({
                 aria-label={row.key}
               />
               {canManage ? (
-                <Button type="button" size="sm" onClick={() => void onSave(row.key, isNum ? Number(val) : val)}>
+                <Button type="button" size="sm" onClick={handleSave}>
                   {t.common.save}
                 </Button>
               ) : null}

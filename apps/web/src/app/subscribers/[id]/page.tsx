@@ -17,10 +17,12 @@ interface ProfileData {
     phone: string;
     email: string | null;
     ownerMembershipId: string | null;
+    partnerRef: string | null;
+    partner: { id: string; name: string; code: string; tier: string } | null;
     branch: { name: string; code: string } | null;
     area: { name: string; code: string } | null;
     serviceSummary: { total: number; active: number; suspended: number; pending: number };
-    dueSummaryPlaceholder: { message: string };
+    dueSummaryPlaceholder: { message: string; openDueMinor?: string };
     freshnessAt: string;
   };
   overview: Record<string, unknown>;
@@ -36,7 +38,13 @@ interface ProfileData {
     currency: string;
     renewals: Array<{ id: string; periodKey: string; days: number; amountMinor: string; currency: string }>;
   }>;
-  billing: { message: string };
+  billing: {
+    empty?: boolean;
+    message: string;
+    openDueMinor?: string;
+    invoices?: Array<{ id: string; invoiceNumber: string; status: string; totalAmountMinor: string; currency: string; dueDate: string }>;
+    payments?: Array<{ id: string; receiptNumber: string; method: string; amountMinor: string; currency: string; paymentDate: string }>;
+  };
   usage: { message: string };
   tickets: { message: string };
   documents: Array<{ id: string; docType: string; label: string; verified: boolean; createdAt: string }>;
@@ -61,10 +69,18 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const p = query.data;
 
   async function runServiceCommand(serviceId: string, command: string) {
+    let reason = 'Triggered from 360 profile';
+    if (command === 'SUSPEND' || command === 'TERMINATE') {
+      if (!window.confirm(`${command === 'TERMINATE' ? 'Permanently terminate' : 'Suspend'} this service?`)) {
+        return;
+      }
+      const entered = window.prompt(`Optional reason for ${command.toLowerCase()}:`, reason);
+      if (entered !== null && entered.trim()) reason = entered.trim();
+    }
     try {
       await api.post(`/subscribers/${id}/services/${serviceId}/transition`, {
         command,
-        reason: `Triggered from 360 profile`,
+        reason,
       });
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push(`Command ${command} applied.`, 'success');
@@ -81,7 +97,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         })
       ).data;
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push(res.idempotentReplay ? 'Renewal already applied (idempotent).' : 'Service renewed (no money moved in Phase 2).', 'success');
+      toast.push(res.idempotentReplay ? 'Renewal already applied (idempotent).' : 'Service renewed.', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Renewal failed', 'error');
     }
@@ -113,7 +129,9 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               </Badge>
             </div>
             <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
-              {p.header.phone} {p.header.email ? `· ${p.header.email}` : ''} · Services: {p.header.serviceSummary.total} total ({p.header.serviceSummary.active} active, {p.header.serviceSummary.pending} pending)
+              {p.header.phone} {p.header.email ? `· ${p.header.email}` : ''} · Partner:{' '}
+              <strong>{p.header.partner ? `${p.header.partner.name} (${p.header.partner.tier})` : 'Direct ISP'}</strong>{' '}
+              · Services: {p.header.serviceSummary.total} total ({p.header.serviceSummary.active} active, {p.header.serviceSummary.pending} pending)
             </div>
           </div>
           <div style={{ textAlign: 'right', fontSize: 12, color: 'var(--isp-muted)' }}>
@@ -197,7 +215,37 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         )
       ) : null}
 
-      {tab === 'billing' ? <EmptyState message={p.billing.message} /> : null}
+      {tab === 'billing' ? (
+        p.billing.empty || (!p.billing.invoices?.length && !p.billing.payments?.length) ? (
+          <EmptyState message={p.billing.message} />
+        ) : (
+          <div style={{ display: 'grid', gap: 12 }}>
+            <Card>
+              <strong>Open Due (minor units):</strong> {p.billing.openDueMinor ?? '0'}
+            </Card>
+            <Table
+              rows={p.billing.invoices ?? []}
+              emptyText="No invoices yet."
+              columns={[
+                { key: 'num', header: 'Invoice', render: (i) => <strong>{i.invoiceNumber}</strong> },
+                { key: 'status', header: 'Status', render: (i) => <Badge tone="info">{i.status}</Badge> },
+                { key: 'total', header: 'Total (minor)', render: (i) => `${i.currency} ${i.totalAmountMinor}` },
+                { key: 'due', header: 'Due', render: (i) => i.dueDate },
+              ]}
+            />
+            <Table
+              rows={p.billing.payments ?? []}
+              emptyText="No payments yet."
+              columns={[
+                { key: 'rcp', header: 'Receipt', render: (pm) => <strong>{pm.receiptNumber}</strong> },
+                { key: 'method', header: 'Method', render: (pm) => pm.method },
+                { key: 'amt', header: 'Amount (minor)', render: (pm) => `${pm.currency} ${pm.amountMinor}` },
+                { key: 'date', header: 'Date', render: (pm) => pm.paymentDate },
+              ]}
+            />
+          </div>
+        )
+      ) : null}
       {tab === 'usage' ? <EmptyState message={p.usage.message} /> : null}
       {tab === 'tickets' ? <EmptyState message={p.tickets.message} /> : null}
 

@@ -177,14 +177,33 @@ function SearchContent() {
                 key: 'apply',
                 header: '',
                 render: (v) => (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setQ(String((v.filters as { q?: string }).q ?? ''))}
-                  >
-                    Apply
-                  </Button>
+                  <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setQ(String((v.filters as { q?: string }).q ?? ''))}
+                    >
+                      Apply
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      onClick={async () => {
+                        if (!window.confirm(`Delete saved view "${v.name}"?`)) return;
+                        try {
+                          await api.delete(`/saved-views/${v.id}`);
+                          await qc.invalidateQueries({ queryKey: ['saved-views'] });
+                          toast.push('Saved view deleted.', 'success');
+                        } catch (err) {
+                          toast.push(err instanceof Error ? err.message : 'Delete failed', 'error');
+                        }
+                      }}
+                    >
+                      Delete
+                    </Button>
+                  </div>
                 ),
               },
             ]}

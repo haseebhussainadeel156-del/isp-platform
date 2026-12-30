@@ -62,6 +62,7 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
   const [city, setCity] = React.useState('');
   const [billingType, setBillingType] = React.useState('PREPAID');
   const [packageId, setPackageId] = React.useState('');
+  const [partnerRef, setPartnerRef] = React.useState('');
   const [username, setUsername] = React.useState('');
   const [dupes, setDupes] = React.useState<DuplicateMatch[]>([]);
   const [overrideReason, setOverrideReason] = React.useState('');
@@ -75,6 +76,12 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
     queryKey: ['packages', 'for-sub'],
     enabled: open,
     queryFn: async () => (await api.get<{ data: PackageOption[] }>('/packages')).data,
+  });
+  const partnersQuery = useQuery({
+    queryKey: ['partners', 'for-sub'],
+    enabled: open,
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
   });
 
   async function handleCheckDupes() {
@@ -105,6 +112,7 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
         email: email || null,
         identityNumber: identityNumber || null,
         billingType,
+        partnerRef: partnerRef || null,
         installAddress: line1 || city ? { line1, city } : null,
         duplicateOverride: dupes.length > 0 && Boolean(overrideReason.trim()),
         duplicateOverrideReason: overrideReason.trim() || null,
@@ -126,6 +134,7 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
       setLine1('');
       setCity('');
       setPackageId('');
+      setPartnerRef('');
       setUsername('');
       setDupes([]);
       setOverrideReason('');
@@ -228,6 +237,18 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
             />
             <Input label="Install Address" value={line1} onChange={(e) => setLine1(e.target.value)} />
             <Input label="City" value={city} onChange={(e) => setCity(e.target.value)} />
+            <Select
+              label="Assigned Partner (optional)"
+              value={partnerRef}
+              onChange={(e) => setPartnerRef(e.target.value)}
+              options={[
+                { value: '', label: '(Direct ISP customer)' },
+                ...(partnersQuery.data ?? []).map((p) => ({
+                  value: p.id,
+                  label: `${p.name} (${p.tier} · ${p.code})`,
+                })),
+              ]}
+            />
             <Select
               label="Initial Package (optional)"
               value={packageId}

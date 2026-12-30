@@ -19,7 +19,7 @@ export function parseWith<T extends ZodTypeAny>(
 ): z.output<T> {
   const result = schema.safeParse(input);
   if (!result.success) {
-    throw new AppError(400, 'VALIDATION_ERROR', message, { fields: zodFields(result.error) });
+    throw new AppError(400, 'VALIDATION_ERROR', message, zodFields(result.error));
   }
   return result.data;
 }

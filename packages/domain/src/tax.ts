@@ -131,7 +131,62 @@ export function calculateTaxBreakdown(input: {
     return { netMinor, taxMinor: totalTaxMinor, totalMinor: input.amountMinor, taxMode, lines };
   }
 
-  // Exclusive (or mixed: compute inclusive net first, then exclusive on top)
+  // Mixed: strip inclusive components from amountMinor first, then apply exclusive components on top.
+  if (taxMode === 'MIXED') {
+    const inclusiveComps = active.filter((c) => c.mode === 'INCLUSIVE');
+    const exclusiveComps = active.filter((c) => c.mode === 'EXCLUSIVE');
+    const inclusiveRateBps = inclusiveComps.reduce((s, c) => s + BigInt(c.rateBps), 0n);
+    const primaryRound = inclusiveComps[0]?.roundingMode ?? 'HALF_UP';
+    const netMinor = divRound(input.amountMinor * 10000n, 10000n + inclusiveRateBps, primaryRound);
+    const inclusiveTaxTotal = input.amountMinor - netMinor;
+
+    const lines: TaxLineResult[] = [];
+    let allocated = 0n;
+    for (let i = 0; i < inclusiveComps.length; i++) {
+      const comp = inclusiveComps[i];
+      const taxMinor =
+        i === inclusiveComps.length - 1
+          ? inclusiveTaxTotal - allocated
+          : divRound(inclusiveTaxTotal * BigInt(comp.rateBps), inclusiveRateBps, comp.roundingMode);
+      allocated += taxMinor;
+      lines.push({
+        componentId: comp.id,
+        name: comp.name,
+        rateBps: comp.rateBps,
+        mode: comp.mode,
+        taxableBaseMinor: netMinor,
+        taxMinor,
+      });
+    }
+
+    let runningSubtotal = input.amountMinor;
+    let exclusiveTaxTotal = 0n;
+    for (const comp of exclusiveComps) {
+      const base = input.config.compound ? runningSubtotal : netMinor;
+      const taxMinor = divRound(base * BigInt(comp.rateBps), 10000n, comp.roundingMode);
+      lines.push({
+        componentId: comp.id,
+        name: comp.name,
+        rateBps: comp.rateBps,
+        mode: comp.mode,
+        taxableBaseMinor: base,
+        taxMinor,
+      });
+      exclusiveTaxTotal += taxMinor;
+      if (input.config.compound) runningSubtotal += taxMinor;
+    }
+
+    const totalTax = inclusiveTaxTotal + exclusiveTaxTotal;
+    return {
+      netMinor,
+      taxMinor: totalTax,
+      totalMinor: netMinor + totalTax,
+      taxMode,
+      lines,
+    };
+  }
+
+  // Exclusive only
   const netMinor = input.amountMinor;
   let runningSubtotal = netMinor;
   let totalTax = 0n;

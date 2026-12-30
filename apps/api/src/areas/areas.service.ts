@@ -203,7 +203,7 @@ export class AreasService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'area.updated',
@@ -218,6 +218,8 @@ export class AreasService {
             parentId: before.parentId,
             areaType: before.areaType,
             sortOrder: before.sortOrder,
+            latitude: before.latitude,
+            longitude: before.longitude,
             status: before.status,
           },
           after: {
@@ -225,6 +227,8 @@ export class AreasService {
             parentId: updated.parentId,
             areaType: updated.areaType,
             sortOrder: updated.sortOrder,
+            latitude: updated.latitude,
+            longitude: updated.longitude,
             status: updated.status,
           },
         },
@@ -238,11 +242,12 @@ export class AreasService {
       const area = await tx.area.findFirst({ where: { id, tenantId: auth.tenantId! } });
       if (!area) throw Errors.notFound('AREA_NOT_FOUND', 'Area not found.');
 
-      const [childCount, groupCount, staffScopeCount, packageRefCount] = await Promise.all([
+      const [childCount, groupCount, staffScopeCount, packageRefCount, subscriberRefCount] = await Promise.all([
         tx.area.count({ where: { tenantId: auth.tenantId!, parentId: id } }),
         tx.areaGroupMember.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
         tx.staffAreaScope.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
         tx.packageVersion.count({ where: { tenantId: auth.tenantId!, eligibleAreaIds: { has: id } } }),
+        tx.subscriber.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
       ]);
 
       const reasons: string[] = [];
@@ -250,6 +255,7 @@ export class AreasService {
       if (groupCount > 0) reasons.push(`${groupCount} area group link(s)`);
       if (staffScopeCount > 0) reasons.push(`${staffScopeCount} staff area scope(s)`);
       if (packageRefCount > 0) reasons.push(`${packageRefCount} package version eligibility rule(s)`);
+      if (subscriberRefCount > 0) reasons.push(`${subscriberRefCount} subscriber(s)`);
 
       if (reasons.length > 0) {
         throw Errors.conflict(
@@ -261,7 +267,7 @@ export class AreasService {
       await tx.area.delete({ where: { id: area.id } });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'area.deleted',
@@ -464,7 +470,7 @@ export class AreasService {
   async getStaffScopes(auth: AuthContext, membershipId: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const membership = await tx.userMembership.findFirst({
-        where: { id: membershipId, tenantId: auth.tenantId! },
+        where: { id: membershipId, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
         select: { id: true, branchId: true },
       });
       if (!membership) throw Errors.notFound('STAFF_NOT_FOUND', 'Staff membership not found.');
@@ -488,7 +494,7 @@ export class AreasService {
     const uniqueAreaIds = Array.from(new Set(input.areaIds));
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const membership = await tx.userMembership.findFirst({
-        where: { id: membershipId, tenantId: auth.tenantId! },
+        where: { id: membershipId, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
         select: { id: true, branchId: true },
       });
       if (!membership) throw Errors.notFound('STAFF_NOT_FOUND', 'Staff membership not found.');
@@ -523,7 +529,7 @@ export class AreasService {
 
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'staff_area_scope.updated',

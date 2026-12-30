@@ -387,6 +387,14 @@ export class AuthService {
           roleTemplateCode: membership.roleTemplateCode,
         };
       }
+    } else if (auth.tenantId) {
+      const tenant = await this.db.admin.tenant.findUnique({
+        where: { id: auth.tenantId },
+        select: { name: true, slug: true },
+      });
+      if (tenant) {
+        context = { ...context, tenantName: tenant.name, tenantSlug: tenant.slug };
+      }
     }
     const current = [...auth.currentPermissions].sort();
     const gained = current.filter((p) => !auth.tokenPermissions.has(p));
@@ -434,14 +442,14 @@ export class AuthService {
       throw Errors.badRequest('ACCOUNT_DISABLED', 'This account has been disabled.');
     }
 
-    const passwordHash = await hashPassword(input.password);
     const alreadyActive = user.status === 'ACTIVE';
+    const passwordHash = alreadyActive ? null : await hashPassword(input.password);
 
     try {
       await this.db.admin.$transaction(async (tx) => {
         // Only an invited (password-less) account gets its password set here.
         // An existing active account accepting a second workspace invite never has its password changed.
-        if (!alreadyActive) {
+        if (!alreadyActive && passwordHash) {
           await tx.user.update({
             where: { id: user.id },
             data: {

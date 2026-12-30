@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -6,7 +6,7 @@ import { setAuthCookies } from '../auth/cookies';
 import { CurrentAuth, PlatformOnly, clientIp, userAgentOf } from '../common/decorators';
 import type { AuthContext } from '../common/auth-context';
 import { parseWith } from '../common/zod';
-import { TenantService, createTenantSchema } from './tenant.service';
+import { TenantService, createTenantSchema, updateTenantSchema } from './tenant.service';
 
 const switchTenantSchema = z.object({
   tenantId: z.string().uuid('Provide a valid tenant ID.'),
@@ -37,6 +37,31 @@ export class PlatformController {
   @ApiOperation({ summary: 'List all ISP workspaces' })
   async listTenants(@Query() query: Record<string, unknown>) {
     return this.tenants.listTenants(query);
+  }
+
+  @Get('tenants/:id')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Get a single ISP workspace summary' })
+  async getTenant(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.tenants.getTenant(id);
+  }
+
+  @Patch('tenants/:id')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Update ISP workspace name or status (suspending revokes active sessions)' })
+  async updateTenant(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    const input = parseWith(updateTenantSchema, body);
+    return this.tenants.updateTenant(id, input, {
+      userId: auth.userId,
+      ip: clientIp(req),
+      userAgent: userAgentOf(req),
+      requestId: auth.requestId,
+    });
   }
 
   @Post('platform/switch-tenant')

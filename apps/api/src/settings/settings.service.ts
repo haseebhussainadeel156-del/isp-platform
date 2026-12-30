@@ -22,6 +22,7 @@ import { writeAudit } from '@isp/audit';
 import type { Prisma } from '@isp/database';
 import { Errors } from '../common/errors';
 import type { AuthContext } from '../common/auth-context';
+import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
 
 const updateSettingSchema = z.object({ value: z.unknown() });
@@ -57,7 +58,7 @@ export class SettingsService {
     if (!PLATFORM_MODULES.includes(moduleName as PlatformModule)) {
       throw Errors.notFound('UNKNOWN_MODULE', `Unknown module: ${moduleName}`);
     }
-    const body = updateSettingSchema.parse(rawBody);
+    const body = parseWith(updateSettingSchema, rawBody);
     if (typeof body.value !== 'boolean') {
       throw Errors.validation('Module entitlement must be true or false.', { value: 'Expected boolean' });
     }
@@ -122,16 +123,11 @@ export class SettingsService {
     if (auth.branchId && auth.branchId !== branchId) {
       throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'You can only update settings for your own branch.');
     }
-    if (isSecretSettingKey(key)) {
-      const body = updateSettingSchema.parse(rawValue);
-      const refCheck = validateSecretReference(body.value);
-      if (!refCheck.ok) throw Errors.badRequest('SECRET_VALUE_FORBIDDEN', refCheck.message);
-    }
     if (!isBranchSettingKey(key)) {
       throw Errors.notFound('UNKNOWN_SETTING', 'That branch setting does not exist.');
     }
     const settingKey: BranchSettingKey = key;
-    const body = updateSettingSchema.parse(rawValue);
+    const body = parseWith(updateSettingSchema, rawValue);
     const validation = validateBranchSettingValue(settingKey, body.value);
     if (!validation.ok) {
       throw Errors.validation(`Invalid value for ${key}.`, { value: validation.message });
@@ -178,7 +174,7 @@ export class SettingsService {
 
   async update(auth: AuthContext, key: string, rawValue: unknown) {
     if (isSecretSettingKey(key)) {
-      const body = updateSettingSchema.parse(rawValue);
+      const body = parseWith(updateSettingSchema, rawValue);
       const refCheck = validateSecretReference(body.value);
       if (!refCheck.ok) {
         throw Errors.badRequest('SECRET_VALUE_FORBIDDEN', refCheck.message);
@@ -186,6 +182,9 @@ export class SettingsService {
       // Secret references are stored strictly under secret_ref.<key> and only return the reference string.
       const storageKey = key.startsWith('secret_ref.') ? key : `secret_ref.${key}`;
       return this.db.withTenant(auth.tenantId!, async (tx) => {
+        const existing = await tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: storageKey } },
+        });
         const saved = await tx.setting.upsert({
           where: { tenantId_key: { tenantId: auth.tenantId!, key: storageKey } },
           create: {
@@ -207,7 +206,12 @@ export class SettingsService {
           ip: auth.ip,
           userAgent: auth.userAgent,
           correlationId: auth.requestId,
-          metadata: { key: storageKey, referenceScheme: String(refCheck.value).split(':')[0] },
+          metadata: {
+            key: storageKey,
+            before: existing?.value ?? null,
+            after: refCheck.value,
+            referenceScheme: String(refCheck.value).split(':')[0],
+          },
         });
         return {
           data: { key: storageKey, value: saved.value, isSecretRef: true, updatedAt: saved.updatedAt.toISOString() },
@@ -219,7 +223,7 @@ export class SettingsService {
       throw Errors.notFound('UNKNOWN_SETTING', 'That setting does not exist.');
     }
     const settingKey: TenantSettingKey = key;
-    const body = updateSettingSchema.parse(rawValue);
+    const body = parseWith(updateSettingSchema, rawValue);
     const validation = validateSettingValue(settingKey, body.value);
     if (!validation.ok) {
       throw Errors.validation(`Invalid value for ${key}.`, { value: validation.message });

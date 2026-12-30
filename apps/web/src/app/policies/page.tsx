@@ -212,7 +212,16 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
               key: 'act',
               header: '',
               render: (p) => (
-                <Button type="button" size="sm" variant="secondary" onClick={() => setSelectedId(p.id)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setPreviewResult(null);
+                    setEvalResult(null);
+                    setSelectedId(p.id);
+                  }}
+                >
                   Inspect
                 </Button>
               ),

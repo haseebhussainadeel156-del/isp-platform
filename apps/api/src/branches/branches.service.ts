@@ -7,7 +7,13 @@ import { Errors } from '../common/errors';
 import type { AuthContext } from '../common/auth-context';
 import { decodeCursor, listQuerySchema, paged } from '../common/pagination';
 import { isUniqueViolation } from '../common/prisma-errors';
+import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
+
+const listBranchesQuerySchema = listQuerySchema.extend({
+  status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+  q: z.string().trim().max(100).optional(),
+});
 
 export const createBranchSchema = z.object({
   name: z.string().trim().min(2, 'Branch name is too short.').max(100),
@@ -53,8 +59,20 @@ export class BranchesService {
   }
 
   async list(auth: AuthContext, rawQuery: unknown) {
-    const query = listQuerySchema.parse(rawQuery ?? {});
+    const query = parseWith(listBranchesQuerySchema, rawQuery ?? {});
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
+    const where: Prisma.BranchWhereInput = {
+      ...this.scope(auth),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.q
+        ? {
+            OR: [
+              { name: { contains: query.q, mode: 'insensitive' } },
+              { code: { contains: query.q, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       if (cursorId) {
         const anchor = await tx.branch.findFirst({
@@ -65,7 +83,7 @@ export class BranchesService {
           throw Errors.badRequest('INVALID_CURSOR', 'The page cursor is not valid. Start from the first page.');
       }
       const rows = await tx.branch.findMany({
-        where: this.scope(auth),
+        where,
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: query.limit + 1,
         ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
@@ -88,7 +106,7 @@ export class BranchesService {
         });
         await writeAudit(tx, {
           tenantId: auth.tenantId,
-          actorType: 'USER',
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
           action: 'branch.created',
@@ -130,6 +148,14 @@ export class BranchesService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const before = await tx.branch.findFirst({ where: { ...this.scope(auth), id } });
       if (!before) throw Errors.notFound('BRANCH_NOT_FOUND', 'Branch not found.');
+      if (input.status === 'INACTIVE') {
+        if (auth.branchId && auth.branchId === id) {
+          throw Errors.forbidden('CANNOT_DEACTIVATE_OWN_BRANCH', 'You cannot deactivate your own branch.');
+        }
+        if (before.code === 'HQ') {
+          throw Errors.conflict('CANNOT_DEACTIVATE_HQ', 'The head office branch (HQ) cannot be deactivated.');
+        }
+      }
       const updated = await tx.branch.update({
         where: { id: before.id },
         data: {
@@ -139,7 +165,7 @@ export class BranchesService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'branch.updated',
@@ -152,6 +178,14 @@ export class BranchesService {
           before: { name: before.name, status: before.status },
           after: { name: updated.name, status: updated.status },
         },
+      });
+      await enqueueEvent(tx, {
+        tenantId: auth.tenantId,
+        aggregateType: 'branch',
+        aggregateId: updated.id,
+        type: 'branch.updated',
+        correlationId: auth.requestId,
+        payload: { branchId: updated.id, name: updated.name, status: updated.status },
       });
       return { data: toBranch(updated) };
     });

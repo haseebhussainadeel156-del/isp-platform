@@ -32,6 +32,7 @@ import type { AuthContext } from '../common/auth-context';
 import { Errors } from '../common/errors';
 import { decodeCursor, listQuerySchema, paged } from '../common/pagination';
 import { isUniqueViolation } from '../common/prisma-errors';
+import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
 
 export const addressSchema = z
@@ -131,6 +132,7 @@ export const updateSubscriberSchema = z
     identityVerified: z.boolean().optional(),
     areaId: z.string().uuid().nullable().optional(),
     ownerMembershipId: z.string().uuid().nullable().optional(),
+    partnerRef: z.string().uuid().nullable().optional(),
     billingAddress: addressSchema,
     installAddress: addressSchema,
     billingType: z.enum(['PREPAID', 'POSTPAID']).optional(),
@@ -259,6 +261,7 @@ function toSubscriberSummary(sub: {
   branchId: string | null;
   areaId: string | null;
   ownerMembershipId: string | null;
+  partnerRef: string | null;
   tags: string[];
   createdAt: Date;
   updatedAt: Date;
@@ -276,12 +279,21 @@ function toSubscriberSummary(sub: {
     branchId: sub.branchId,
     areaId: sub.areaId,
     ownerMembershipId: sub.ownerMembershipId,
+    partnerRef: sub.partnerRef,
     tags: sub.tags,
     serviceCount: sub._count?.services ?? 0,
     createdAt: sub.createdAt.toISOString(),
     updatedAt: sub.updatedAt.toISOString(),
   };
 }
+
+const listSubscribersQuerySchema = listQuerySchema.extend({
+  q: z.string().trim().max(120).optional(),
+  status: z.enum(['PROSPECT', 'ACTIVE', 'SUSPENDED', 'TERMINATED']).optional(),
+  branchId: z.string().uuid().optional(),
+  areaId: z.string().uuid().optional(),
+  partnerRef: z.string().uuid().optional(),
+});
 
 function generateReference(): string {
   const short = randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase();
@@ -452,26 +464,28 @@ export class SubscribersService {
   // --- List & Create (F1 / F3) ---
 
   async list(auth: AuthContext, rawQuery: Record<string, unknown>) {
-    const query = listQuerySchema.parse(rawQuery ?? {});
-    const search = typeof rawQuery.q === 'string' ? rawQuery.q.trim() : '';
-    const status = typeof rawQuery.status === 'string' && rawQuery.status ? rawQuery.status : undefined;
-    const branchId = typeof rawQuery.branchId === 'string' && rawQuery.branchId ? rawQuery.branchId : undefined;
-    const areaId = typeof rawQuery.areaId === 'string' && rawQuery.areaId ? rawQuery.areaId : undefined;
+    const query = parseWith(listSubscribersQuerySchema, rawQuery ?? {});
+    const search = query.q ?? '';
+    const phoneDigits = normalizePhone(search);
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
 
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const where: Prisma.SubscriberWhereInput = {
         ...this.scope(auth),
-        ...(status ? { status: status as Prisma.EnumSubscriberStatusFilter } : {}),
-        ...(!auth.branchId && branchId ? { branchId } : {}),
-        ...(areaId ? { areaId } : {}),
+        ...(query.status ? { status: query.status } : {}),
+        ...(!auth.branchId && query.branchId ? { branchId: query.branchId } : {}),
+        ...(query.areaId ? { areaId: query.areaId } : {}),
+        ...(query.partnerRef ? { partnerRef: query.partnerRef } : {}),
         ...(search
           ? {
               OR: [
                 { displayName: { contains: search, mode: 'insensitive' } },
                 { reference: { contains: search, mode: 'insensitive' } },
                 { phone: { contains: search, mode: 'insensitive' } },
+                ...(phoneDigits ? [{ phoneNormalized: { contains: phoneDigits } }] : []),
                 { email: { contains: search, mode: 'insensitive' } },
+                { identityNumber: { contains: search, mode: 'insensitive' } },
+                { services: { some: { username: { contains: search, mode: 'insensitive' } } } },
               ],
             }
           : {}),
@@ -799,6 +813,32 @@ export class SubscribersService {
         sub.branchId ? tx.branch.findFirst({ where: { id: sub.branchId, tenantId: auth.tenantId! }, select: { id: true, name: true, code: true } }) : null,
       ]);
 
+      const [partner, invoices, payments] = await Promise.all([
+        sub.partnerRef
+          ? tx.partner.findFirst({
+              where: { id: sub.partnerRef, tenantId: auth.tenantId! },
+              select: { id: true, name: true, code: true, tier: true },
+            })
+          : null,
+        tx.invoice.findMany({
+          where: { tenantId: auth.tenantId!, subscriberId: sub.id },
+          include: { allocations: { select: { amountMinor: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 25,
+        }),
+        tx.payment.findMany({
+          where: { tenantId: auth.tenantId!, subscriberId: sub.id },
+          orderBy: { createdAt: 'desc' },
+          take: 25,
+        }),
+      ]);
+      const openDueMinor = invoices
+        .filter((i) => i.docType === 'INVOICE' && ['ISSUED', 'PARTIALLY_PAID'].includes(i.status))
+        .reduce((sum, i) => {
+          const paid = i.allocations.reduce((s, a) => s + a.amountMinor, 0n);
+          return sum + (i.totalAmountMinor > paid ? i.totalAmountMinor - paid : 0n);
+        }, 0n);
+
       return {
         data: {
           header: {
@@ -811,6 +851,8 @@ export class SubscribersService {
             phone: sub.phone,
             email: sub.email,
             ownerMembershipId: sub.ownerMembershipId,
+            partnerRef: sub.partnerRef,
+            partner,
             branch,
             area,
             serviceSummary: {
@@ -819,7 +861,14 @@ export class SubscribersService {
               suspended: sub.services.filter((s) => s.status === 'SUSPENDED').length,
               pending: sub.services.filter((s) => s.status === 'PENDING_PROVISIONING').length,
             },
-            dueSummaryPlaceholder: { available: false, message: 'Billing & dues arrive in Phase 3.' },
+            dueSummaryPlaceholder: {
+              available: true,
+              openDueMinor: openDueMinor.toString(),
+              message:
+                openDueMinor > 0n
+                  ? `Open due: ${openDueMinor.toString()} (minor units)`
+                  : 'No open dues',
+            },
             freshnessAt: new Date().toISOString(),
           },
           overview: {
@@ -868,7 +917,27 @@ export class SubscribersService {
               createdAt: h.createdAt.toISOString(),
             })),
           })),
-          billing: { empty: true, message: 'Invoices, payments, and ledger postings launch in Phase 3.' },
+          billing: {
+            empty: invoices.length === 0 && payments.length === 0,
+            message: invoices.length === 0 && payments.length === 0 ? 'No invoices or payments yet.' : `${invoices.length} invoice(s), ${payments.length} payment(s)`,
+            openDueMinor: openDueMinor.toString(),
+            invoices: invoices.map((i) => ({
+              id: i.id,
+              invoiceNumber: i.invoiceNumber,
+              status: i.status,
+              totalAmountMinor: i.totalAmountMinor.toString(),
+              currency: i.currency,
+              dueDate: i.dueDate.toISOString().slice(0, 10),
+            })),
+            payments: payments.map((pm) => ({
+              id: pm.id,
+              receiptNumber: pm.receiptNumber,
+              method: pm.method,
+              amountMinor: pm.amountMinor.toString(),
+              currency: pm.currency,
+              paymentDate: pm.paymentDate.toISOString().slice(0, 10),
+            })),
+          },
           usage: { empty: true, message: 'RADIUS accounting and usage charts launch in Phase 4.' },
           tickets: { empty: true, message: 'Support tickets launch in a later phase.' },
           documents: sub.documents.map((d) => ({
@@ -940,6 +1009,7 @@ export class SubscribersService {
           ...(input.identityVerified !== undefined ? { identityVerified: input.identityVerified } : {}),
           ...(input.areaId !== undefined ? { areaId: input.areaId } : {}),
           ...(input.ownerMembershipId !== undefined ? { ownerMembershipId: input.ownerMembershipId } : {}),
+          ...(input.partnerRef !== undefined ? { partnerRef: input.partnerRef } : {}),
           ...(input.billingAddress !== undefined
             ? { billingAddress: (input.billingAddress ?? Prisma.DbNull) as Prisma.InputJsonValue }
             : {}),
@@ -956,7 +1026,7 @@ export class SubscribersService {
 
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'subscriber.updated',
@@ -965,7 +1035,11 @@ export class SubscribersService {
         ip: auth.ip,
         userAgent: auth.userAgent,
         correlationId: auth.requestId,
-        metadata: { displayName: updated.displayName, ownerMembershipId: updated.ownerMembershipId },
+        metadata: {
+          displayName: updated.displayName,
+          ownerMembershipId: updated.ownerMembershipId,
+          partnerRef: updated.partnerRef,
+        },
       });
 
       return { data: toSubscriberSummary(updated) };
@@ -1131,7 +1205,8 @@ export class SubscribersService {
   ) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const svc = await tx.subscriberService.findFirst({
-        where: { id: serviceId, subscriberId, tenantId: auth.tenantId! },
+        where: { id: serviceId, subscriberId, tenantId: auth.tenantId!, subscriber: this.scope(auth) },
+        include: { subscriber: { select: { partnerRef: true } } },
       });
       if (!svc) throw Errors.notFound('SERVICE_NOT_FOUND', 'Service not found.');
       if (svc.status === 'TERMINATED') {
@@ -1139,10 +1214,33 @@ export class SubscribersService {
       }
 
       const startAt = input.startAtIso ? new Date(input.startAtIso) : new Date();
-      const endAt = customDaysExpiry(startAt, input.days);
+      const startCal = toCalendarDate(startAt, 'UTC');
+      const anchor = startCal.day;
+      const endAt =
+        svc.billingCycleType === 'CALENDAR_MONTH'
+          ? (() => {
+              const nextCal = nextRollingAnchorDate(startCal, anchor, 1);
+              return new Date(Date.UTC(nextCal.year, nextCal.month - 1, nextCal.day, startAt.getUTCHours(), startAt.getUTCMinutes()));
+            })()
+          : customDaysExpiry(startAt, input.days);
+
+      const resellerAssign = svc.subscriber.partnerRef
+        ? await tx.resellerPackageAssignment.findFirst({
+            where: {
+              tenantId: auth.tenantId!,
+              resellerRef: svc.subscriber.partnerRef,
+              packageId: svc.packageId,
+              effectiveFrom: { lte: startAt },
+              OR: [{ effectiveTo: null }, { effectiveTo: { gt: startAt } }],
+            },
+            orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+            select: { wholesaleMinor: true },
+          })
+        : null;
+      const wholesaleMonthly = resellerAssign?.wholesaleMinor ?? 0n;
       const proration = computeProratedActivation(
         svc.agreedMonthlyMinor,
-        svc.agreedMonthlyMinor,
+        wholesaleMonthly,
         input.days,
         EXACT_MINOR_UNIT_POLICY(svc.currency, 2),
       );
@@ -1158,6 +1256,7 @@ export class SubscribersService {
             invoiceBehavior: input.invoiceBehavior,
             currency: svc.currency,
             estimatedProratedMinor: proration.exactRetailMinor.toString(),
+            estimatedWholesaleMinor: proration.walletDeductionMinor.toString(),
             moneyMoved: false,
           },
         };
@@ -1168,7 +1267,6 @@ export class SubscribersService {
           ? transitionServiceState(svc.status as ServiceLifecycleState, 'REQUEST_PROVISIONING')
           : (svc.status as ServiceLifecycleState);
 
-      const anchor = toCalendarDate(startAt, 'UTC').day;
       const updated = await tx.subscriberService.update({
         where: { id: svc.id },
         data: {

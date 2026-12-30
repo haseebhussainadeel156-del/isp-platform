@@ -32,17 +32,18 @@ export async function runSchedulerTick(
 ): Promise<SchedulerTickResult> {
   const dedupeKey = computeDailyTickKey(now, timeZone);
 
-  const lockRows = await admin.$queryRaw<Array<{ locked: boolean }>>`
-    SELECT pg_try_advisory_lock(${SCHEDULER_ADVISORY_LOCK_KEY}) AS locked
-  `;
-  const locked = lockRows[0]?.locked === true;
-  if (!locked) {
-    return { lockAcquired: false, enqueued: false, dedupeKey };
-  }
+  // Use a transaction-scoped advisory lock so Prisma's connection pool can never leak the lock.
+  return admin.$transaction(async (tx) => {
+    const lockRows = await tx.$queryRaw<Array<{ locked: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(${SCHEDULER_ADVISORY_LOCK_KEY}) AS locked
+    `;
+    const locked = lockRows[0]?.locked === true;
+    if (!locked) {
+      return { lockAcquired: false, enqueued: false, dedupeKey };
+    }
 
-  try {
     const window = localDateKey(now, timeZone);
-    const inserted = await admin.$executeRaw`
+    const inserted = await tx.$executeRaw`
       INSERT INTO "outbox_events" (
         "id", "tenant_id", "aggregate_type", "aggregate_id", "type",
         "schema_version", "payload", "dedupe_key", "occurred_at", "created_at"
@@ -62,7 +63,5 @@ export async function runSchedulerTick(
       ON CONFLICT ("dedupe_key") DO NOTHING
     `;
     return { lockAcquired: true, enqueued: Number(inserted) > 0, dedupeKey };
-  } finally {
-    await admin.$queryRaw`SELECT pg_advisory_unlock(${SCHEDULER_ADVISORY_LOCK_KEY})`;
-  }
+  });
 }

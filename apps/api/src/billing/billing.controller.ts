@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
@@ -12,6 +13,20 @@ import {
   updateTaxConfigSchema,
   writeOffSchema,
 } from './billing.service';
+
+const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format.');
+const reanchorBodySchema = z.object({ paymentDateIso: isoDateSchema });
+const generateNoticesBodySchema = z.object({
+  targetDateIso: isoDateSchema.optional(),
+  leadDays: z.number().int().min(1).max(60).default(7),
+});
+const asOfDateBodySchema = z.object({ asOfDateIso: isoDateSchema.optional() });
+const creditNoteBodySchema = z.object({
+  reason: z.string().trim().min(3).max(400).default('Credit note'),
+});
+const recoverBodySchema = z.object({
+  amountMinor: z.coerce.bigint().min(1n, 'Recovery amount must be positive.'),
+});
 
 @ApiTags('Billing, Invoices, Tax & Dunning')
 @ApiCookieAuth('isp_session')
@@ -58,8 +73,8 @@ export class BillingController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    const paymentDateIso = String((body as { paymentDateIso?: string })?.paymentDateIso ?? '');
-    return this.billing.reanchorSubscription(auth, id, paymentDateIso);
+    const input = parseWith(reanchorBodySchema, body);
+    return this.billing.reanchorSubscription(auth, id, input.paymentDateIso);
   }
 
   @Get('billing/notices')
@@ -72,16 +87,16 @@ export class BillingController {
   @HttpCode(200)
   @RequirePermission('billing.invoice.create')
   generateNotices(@CurrentAuth() auth: AuthContext, @Body() body: unknown) {
-    const b = (body ?? {}) as { targetDateIso?: string; leadDays?: number };
-    return this.billing.generateNotices(auth, b.targetDateIso ?? new Date().toISOString().slice(0, 10), b.leadDays ?? 7);
+    const input = parseWith(generateNoticesBodySchema, body ?? {});
+    return this.billing.generateNotices(auth, input.targetDateIso ?? new Date().toISOString().slice(0, 10), input.leadDays);
   }
 
   @Post('billing/notices/void-sweep')
   @HttpCode(200)
   @RequirePermission('billing.invoice.void')
   voidSweep(@CurrentAuth() auth: AuthContext, @Body() body: unknown) {
-    const b = (body ?? {}) as { asOfDateIso?: string };
-    return this.billing.voidSweepNotices(auth, b.asOfDateIso ?? new Date().toISOString().slice(0, 10));
+    const input = parseWith(asOfDateBodySchema, body ?? {});
+    return this.billing.voidSweepNotices(auth, input.asOfDateIso ?? new Date().toISOString().slice(0, 10));
   }
 
   @Post('billing/runs/execute')
@@ -131,8 +146,8 @@ export class BillingController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    const reason = String((body as { reason?: string })?.reason ?? 'Credit note');
-    return this.billing.createCreditNote(auth, id, reason);
+    const input = parseWith(creditNoteBodySchema, body ?? {});
+    return this.billing.createCreditNote(auth, id, input.reason);
   }
 
   @Post('billing/invoices/:id/write-off')
@@ -155,22 +170,22 @@ export class BillingController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: unknown,
   ) {
-    const amountMinor = BigInt(String((body as { amountMinor?: string | number })?.amountMinor ?? '0'));
-    return this.billing.recoverWrittenOffInvoice(auth, id, amountMinor);
+    const input = parseWith(recoverBodySchema, body);
+    return this.billing.recoverWrittenOffInvoice(auth, id, input.amountMinor);
   }
 
   @Get('arrears/check-history')
   @RequirePermission('subscriber.subscriber.read')
-  @ApiOperation({ summary: 'Neutral uncollected-history indicator on phone match (WS-T15)' })
-  checkHistory(@CurrentAuth() auth: AuthContext, @Query('phone') phone = '') {
-    return this.billing.checkUncollectedHistory(auth, phone);
+  @ApiOperation({ summary: 'Neutral uncollected-history indicator on phone/ID match (WS-T15)' })
+  checkHistory(@CurrentAuth() auth: AuthContext, @Query('phone') phone = '', @Query('identityNumber') identityNumber = '') {
+    return this.billing.checkUncollectedHistory(auth, phone, identityNumber);
   }
 
   @Post('billing/dunning/evaluate')
   @HttpCode(200)
   @RequirePermission('billing.invoice.read')
   evaluateDunning(@CurrentAuth() auth: AuthContext, @Body() body: unknown) {
-    const b = (body ?? {}) as { asOfDateIso?: string };
-    return this.billing.evaluateDunning(auth, b.asOfDateIso ?? new Date().toISOString().slice(0, 10));
+    const input = parseWith(asOfDateBodySchema, body ?? {});
+    return this.billing.evaluateDunning(auth, input.asOfDateIso ?? new Date().toISOString().slice(0, 10));
   }
 }

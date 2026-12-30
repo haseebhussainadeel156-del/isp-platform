@@ -5,7 +5,7 @@ import { t } from '@/lib/i18n';
 
 export const metadata: Metadata = {
   title: t.appName,
-  description: 'Multi-tenant ISP operations platform — Phase 1 foundation',
+  description: 'Multi-tenant ISP operations, CRM, and billing platform',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -1,6 +1,6 @@
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { getEnv } from '@isp/config';
 import { ALLOWED_UPLOAD_EXTENSIONS, ALLOWED_UPLOAD_TYPES, MAX_UPLOAD_BYTES } from './files.constants';
 import { LocalStorageDriver } from '@isp/storage';
@@ -8,6 +8,7 @@ import { writeAudit } from '@isp/audit';
 import { AppError, Errors } from '../common/errors';
 import type { AuthContext } from '../common/auth-context';
 import { decodeCursor, listQuerySchema, paged } from '../common/pagination';
+import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
 
 export interface UploadedFileLike {
@@ -31,6 +32,7 @@ function sanitizeFilename(name: string): string {
 
 @Injectable()
 export class FilesService {
+  private readonly logger = new Logger(FilesService.name);
   private readonly storage: LocalStorageDriver;
 
   constructor(private readonly db: DatabaseService) {
@@ -72,7 +74,7 @@ export class FilesService {
         });
         await writeAudit(tx, {
           tenantId: auth.tenantId,
-          actorType: 'USER',
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
           action: 'file.uploaded',
@@ -94,7 +96,7 @@ export class FilesService {
   }
 
   async list(auth: AuthContext, rawQuery: unknown) {
-    const query = listQuerySchema.parse(rawQuery ?? {});
+    const query = parseWith(listQuerySchema, rawQuery ?? {});
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       if (cursorId) {
@@ -123,7 +125,7 @@ export class FilesService {
       }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'file.downloaded',
@@ -159,7 +161,11 @@ export class FilesService {
     let buffer: Buffer;
     try {
       buffer = await this.storage.read(file.record.storageKey);
-    } catch {
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') {
+        this.logger.error(`Storage read failed for file ${file.record.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
       throw Errors.notFound('FILE_CONTENT_MISSING', 'The stored file could not be found.');
     }
     return { record: file.record, buffer };
@@ -172,6 +178,7 @@ export class FilesService {
     sizeBytes: number;
     sha256: string;
     status: string;
+    uploadedByUserId: string | null;
     createdAt: Date;
   }) {
     return {
@@ -181,6 +188,7 @@ export class FilesService {
       sizeBytes: r.sizeBytes,
       sha256: r.sha256,
       status: r.status,
+      uploadedByUserId: r.uploadedByUserId,
       createdAt: r.createdAt.toISOString(),
     };
   }

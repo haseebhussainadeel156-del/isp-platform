@@ -88,9 +88,10 @@ function PaymentsContent({ canConfirm }: { canConfirm: boolean }) {
                     type="button"
                     size="sm"
                     onClick={async () => {
+                      if (!window.confirm(`Confirm full cash handover of ${h.currency} ${h.amountMinor}?`)) return;
                       try {
                         await api.post(`/payments/handovers/${h.id}/confirm`, {
-                          handedOverMinor: Number(h.amountMinor),
+                          handedOverMinor: h.amountMinor,
                         });
                         await qc.invalidateQueries({ queryKey: ['payments', 'handovers'] });
                         toast.push('Cash handover confirmed.', 'success');

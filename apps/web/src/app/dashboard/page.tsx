@@ -25,16 +25,25 @@ function DashboardContent() {
     return <ErrorState message="Could not load dashboard summary." onRetry={() => void query.refetch()} />;
 
   const d = query.data;
+  const labelMap: Record<string, string> = {
+    tenants: 'ISP Workspaces',
+    branches: 'Branches',
+    staff: 'Staff Members',
+    activeStaff: 'Active Staff',
+    auditEvents: 'Audit Events',
+    files: 'Files',
+  };
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
         <h1 style={{ margin: 0, fontSize: 22 }}>Dashboard</h1>
         <Badge tone="info">{d.scope.toUpperCase()}</Badge>
+        {d.tenant ? <span style={{ color: 'var(--isp-muted)', fontSize: 13 }}>{d.tenant.name}</span> : null}
       </div>
       <div className="isp-grid">
         {Object.entries(d.counts).map(([key, value]) => (
           <Card key={key}>
-            <div style={{ fontSize: 12, color: 'var(--isp-muted)', textTransform: 'capitalize' }}>{key}</div>
+            <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{labelMap[key] ?? key}</div>
             <div style={{ fontSize: 28, fontWeight: 700, marginTop: 4 }}>{value === null ? '—' : value}</div>
           </Card>
         ))}

@@ -10,7 +10,9 @@ export default function HomePage() {
 
   React.useEffect(() => {
     fetchMe()
-      .then(() => router.replace('/dashboard'))
+      .then((me) =>
+        router.replace(me.context.isPlatformOwner && !me.context.tenantId ? '/platform' : '/dashboard'),
+      )
       .catch(() => router.replace('/login'));
   }, [router]);
 

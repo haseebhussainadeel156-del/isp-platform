@@ -192,9 +192,8 @@ function StaffContent({ canInvite, canDisable }: { canInvite: boolean; canDisabl
             <Input label="Name" required value={name} onChange={(e) => setName(e.target.value)} />
             <Input label="Email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
             <Input
-              label="Password (min 10 chars — no SMTP needed)"
+              label="Password (optional — leave blank for invite link)"
               type="password"
-              required
               minLength={10}
               value={password}
               onChange={(e) => setPassword(e.target.value)}

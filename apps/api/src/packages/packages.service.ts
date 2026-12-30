@@ -176,12 +176,21 @@ function validateBillingCycle(v: {
   billingCycleType: string;
   billingCycleDays?: number | null;
   fixedExpiryDay?: number | null;
+  fixedExpiryMonth?: number | null;
 }) {
   if (v.billingCycleType === 'FIXED_DAYS' && (!v.billingCycleDays || v.billingCycleDays < 1 || v.billingCycleDays > 365)) {
     throw Errors.validation('FIXED_DAYS billing cycle requires billingCycleDays between 1 and 365.');
   }
-  if (v.billingCycleType === 'FIXED_DATE_EXPIRY' && (!v.fixedExpiryDay || v.fixedExpiryDay < 1 || v.fixedExpiryDay > 31)) {
-    throw Errors.validation('FIXED_DATE_EXPIRY billing cycle requires fixedExpiryDay between 1 and 31.');
+  if (v.billingCycleType === 'FIXED_DATE_EXPIRY') {
+    if (!v.fixedExpiryDay || v.fixedExpiryDay < 1 || v.fixedExpiryDay > 31) {
+      throw Errors.validation('FIXED_DATE_EXPIRY billing cycle requires fixedExpiryDay between 1 and 31.');
+    }
+    if (v.fixedExpiryMonth !== null && v.fixedExpiryMonth !== undefined) {
+      const maxDays = new Date(Date.UTC(2024, v.fixedExpiryMonth, 0)).getUTCDate();
+      if (v.fixedExpiryMonth < 1 || v.fixedExpiryMonth > 12 || v.fixedExpiryDay > maxDays) {
+        throw Errors.validation(`Day ${v.fixedExpiryDay} is not valid for month ${v.fixedExpiryMonth}.`);
+      }
+    }
   }
 }
 
@@ -207,11 +216,11 @@ export class PackagesService {
     }
     if (input.radiusPolicyVersionId) {
       const pv = await tx.radiusPolicyVersion.findFirst({
-        where: { id: input.radiusPolicyVersionId, tenantId },
+        where: { id: input.radiusPolicyVersionId, tenantId, state: 'PUBLISHED' },
         select: { id: true },
       });
       if (!pv) {
-        throw Errors.badRequest('POLICY_VERSION_NOT_FOUND', 'Referenced RADIUS policy version does not exist.');
+        throw Errors.badRequest('POLICY_VERSION_NOT_FOUND', 'Referenced RADIUS policy version does not exist or is not published.');
       }
     }
     if (input.eligibleBranchIds && input.eligibleBranchIds.length > 0) {
@@ -415,7 +424,7 @@ export class PackagesService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'package.updated',
@@ -429,7 +438,9 @@ export class PackagesService {
           after: { name: updated.name, visibility: updated.visibility, enabled: updated.enabled },
         },
       });
-      return { data: updated };
+      const { tenantId: _omitTenant, ...safePkg } = updated;
+      void _omitTenant;
+      return { data: safePkg };
     });
   }
 
@@ -706,17 +717,24 @@ export class PackagesService {
         billingCycleDays: version.billingCycleDays,
         fixedExpiryDay: version.fixedExpiryDay,
         fixedExpiryMonth: version.fixedExpiryMonth,
+        renewalLimit: version.renewalLimit,
+        trialEligible: version.trialEligible,
         graceDays: version.graceDays,
         downloadKbps: version.downloadKbps,
         uploadKbps: version.uploadKbps,
         burstDownloadKbps: version.burstDownloadKbps,
         burstUploadKbps: version.burstUploadKbps,
+        burstThresholdDownloadKbps: version.burstThresholdDownloadKbps,
+        burstThresholdUploadKbps: version.burstThresholdUploadKbps,
+        burstTimeSeconds: version.burstTimeSeconds,
         priority: version.priority,
         dataQuotaMb: version.dataQuotaMb !== null ? version.dataQuotaMb.toString() : null,
         sessionTimeQuotaMinutes: version.sessionTimeQuotaMinutes,
         quotaExhaustionBehavior: version.quotaExhaustionBehavior,
         expiredBehavior: version.expiredBehavior,
         radiusPolicyVersionId: version.radiusPolicyVersionId,
+        eligibleBranchIds: version.eligibleBranchIds,
+        eligibleAreaIds: version.eligibleAreaIds,
         currency: version.currency,
         standardRetailMinor: version.standardRetailMinor.toString(),
         baseCostMinor: version.baseCostMinor.toString(),
@@ -724,6 +742,7 @@ export class PackagesService {
         depositMinor: version.depositMinor.toString(),
         renewalChargeMinor: version.renewalChargeMinor !== null ? version.renewalChargeMinor.toString() : null,
         taxFeeRules: version.taxFeeRules,
+        changeNotes: version.changeNotes,
         publishedAt: publishedAt.toISOString(),
       };
 
@@ -743,7 +762,7 @@ export class PackagesService {
 
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'package.version_published',

@@ -136,6 +136,7 @@ function compareRules(a: AllocationRule, b: AllocationRule, strategy: OverlapStr
     if (a.priority !== b.priority) return b.priority - a.priority;
   } else if (strategy === 'LOWEST_RATE') {
     if (a.rate.downloadKbps !== b.rate.downloadKbps) return a.rate.downloadKbps - b.rate.downloadKbps;
+    if (a.rate.uploadKbps !== b.rate.uploadKbps) return a.rate.uploadKbps - b.rate.uploadKbps;
     if (a.priority !== b.priority) return b.priority - a.priority;
   } else {
     // HIGHEST_PRIORITY (default)

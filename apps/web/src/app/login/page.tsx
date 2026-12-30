@@ -25,7 +25,7 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      await api.post('/auth/login', {
+      const res = await api.post<{ data: { isPlatformOwner?: boolean; context?: { isPlatformOwner?: boolean; tenantId?: string | null } } }>('/auth/login', {
         email,
         password,
         ...(tenantSlug.trim() ? { tenantSlug: tenantSlug.trim().toLowerCase() } : {}),
@@ -34,7 +34,9 @@ export default function LoginPage() {
       });
       await qc.invalidateQueries();
       toast.push('Signed in.', 'success');
-      router.replace('/dashboard');
+      const isPlatformOnly =
+        (res.data?.isPlatformOwner || res.data?.context?.isPlatformOwner) && !res.data?.context?.tenantId;
+      router.replace(isPlatformOnly ? '/platform' : '/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {

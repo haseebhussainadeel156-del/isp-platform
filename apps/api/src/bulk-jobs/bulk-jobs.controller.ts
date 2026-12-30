@@ -1,9 +1,15 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
 import { BulkJobsService, previewBulkJobSchema, runBulkJobSchema } from './bulk-jobs.service';
+
+const getBulkJobQuerySchema = z.object({
+  status: z.enum(['PENDING', 'SUCCEEDED', 'FAILED', 'CANCELLED']).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).default(100),
+});
 
 @ApiTags('Bulk Operations')
 @ApiCookieAuth('isp_session')
@@ -24,10 +30,10 @@ export class BulkJobsController {
   getOne(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Query('status') status?: string,
-    @Query('limit') limit?: string,
+    @Query() rawQuery: Record<string, unknown>,
   ) {
-    return this.bulk.getOne(auth, id, status, limit ? Number(limit) : 100);
+    const q = parseWith(getBulkJobQuerySchema, rawQuery ?? {});
+    return this.bulk.getOne(auth, id, q.status, q.limit);
   }
 
   @Post('preview')

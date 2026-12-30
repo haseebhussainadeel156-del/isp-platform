@@ -76,6 +76,8 @@ export class RbacService {
   async effectiveFor(membershipId: string, tenantId: string): Promise<EffectiveResult> {
     const chain = await this.loadChain(membershipId, tenantId);
     if (chain.length === 0) return { chain, effective: new Set() };
+    // Fail closed if the top loaded node references a missing parent membership row.
+    if (chain[0].parentMembershipId !== null) return { chain, effective: new Set() };
     if (chain.some((n) => n.status !== 'ACTIVE')) return { chain, effective: new Set() };
     const effective = computeEffectivePermissions(chain.map((n) => ({ granted: n.granted })));
     return { chain, effective };

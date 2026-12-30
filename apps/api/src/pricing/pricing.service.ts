@@ -95,6 +95,12 @@ export class PricingService {
 
   async createResellerAssignment(auth: AuthContext, input: z.infer<typeof createResellerAssignmentSchema>) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: input.resellerRef, tenantId: auth.tenantId! },
+        select: { id: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner does not exist in this workspace.');
+
       const pkg = await tx.package.findFirst({
         where: { id: input.packageId, tenantId: auth.tenantId! },
         include: { versions: { orderBy: { versionNumber: 'desc' } } },
@@ -102,6 +108,12 @@ export class PricingService {
       if (!pkg) throw Errors.notFound('PACKAGE_NOT_FOUND', 'Package not found.');
 
       const activeVersion = pkg.versions.find((v) => v.id === pkg.publishedVersionId) ?? pkg.versions[0];
+      if (activeVersion && activeVersion.currency !== input.currency) {
+        throw Errors.conflict(
+          'CURRENCY_MISMATCH',
+          `Assignment currency (${input.currency}) must match package currency (${activeVersion.currency}).`,
+        );
+      }
       if (activeVersion && input.wholesaleMinor < activeVersion.baseCostMinor) {
         throw Errors.conflict(
           'WHOLESALE_BELOW_BASE_COST',
@@ -142,7 +154,7 @@ export class PricingService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'pricing.reseller_assigned',
@@ -216,6 +228,12 @@ export class PricingService {
     }
 
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const subscriber = await tx.subscriber.findFirst({
+        where: { id: input.subscriberRef, tenantId: auth.tenantId! },
+        select: { id: true },
+      });
+      if (!subscriber) throw Errors.notFound('SUBSCRIBER_NOT_FOUND', 'Subscriber does not exist in this workspace.');
+
       const pkg = await tx.package.findFirst({
         where: { id: input.packageId, tenantId: auth.tenantId! },
         include: { versions: { orderBy: { versionNumber: 'desc' } } },
@@ -224,6 +242,12 @@ export class PricingService {
 
       const activeVersion = pkg.versions.find((v) => v.id === pkg.publishedVersionId) ?? pkg.versions[0];
       if (!activeVersion) throw Errors.badRequest('PACKAGE_HAS_NO_VERSION', 'Package has no version defined.');
+      if (activeVersion.currency !== input.currency) {
+        throw Errors.conflict(
+          'CURRENCY_MISMATCH',
+          `Agreement currency (${input.currency}) must match package currency (${activeVersion.currency}).`,
+        );
+      }
 
       const effectiveFrom = input.effectiveFrom ? new Date(input.effectiveFrom) : new Date();
       const effectiveTo = input.effectiveTo ? new Date(input.effectiveTo) : null;
@@ -284,7 +308,7 @@ export class PricingService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: resolved.overrideApplied ? 'pricing.below_cost_override' : 'pricing.customer_agreement_created',
@@ -334,6 +358,14 @@ export class PricingService {
     }
 
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      if (input.subscriberRef) {
+        const subscriber = await tx.subscriber.findFirst({
+          where: { id: input.subscriberRef, tenantId: auth.tenantId! },
+          select: { id: true },
+        });
+        if (!subscriber) throw Errors.notFound('SUBSCRIBER_NOT_FOUND', 'Subscriber does not exist in this workspace.');
+      }
+
       const pkg = await tx.package.findFirst({
         where: { id: input.packageId, tenantId: auth.tenantId! },
         include: { versions: { orderBy: { versionNumber: 'desc' } } },
@@ -364,10 +396,14 @@ export class PricingService {
                 tenantId: auth.tenantId!,
                 subscriberRef: input.subscriberRef,
                 packageId: pkg.id,
+                OR: [
+                  { resellerRef: input.resellerRef ?? null },
+                  { resellerRef: null },
+                ],
                 effectiveFrom: { lte: asOf },
-                OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }],
+                AND: [{ OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }] }],
               },
-              orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+              orderBy: [{ resellerRef: 'desc' }, { effectiveFrom: 'desc' }, { createdAt: 'desc' }],
             })
           : null,
         tx.setting.findMany({
@@ -394,7 +430,9 @@ export class PricingService {
         priceStepMinor:
           input.priceStepMinorOverride ??
           BigInt(
-            typeof map.get('billing.price_step') === 'number'
+            typeof map.get('billing.price_step') === 'number' &&
+              Number.isInteger(map.get('billing.price_step')) &&
+              (map.get('billing.price_step') as number) >= 1
               ? (map.get('billing.price_step') as number)
               : TENANT_SETTING_DEFAULTS['billing.price_step'],
           ),

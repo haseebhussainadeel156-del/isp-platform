@@ -12,6 +12,9 @@ const auditQuerySchema = listQuerySchema.extend({
   action: z.string().trim().min(1).max(100).optional(),
   outcome: z.enum(['SUCCESS', 'DENIED']).optional(),
   correlationId: z.string().trim().min(1).max(120).optional(),
+  actorUserId: z.string().uuid().optional(),
+  resourceType: z.string().trim().min(1).max(80).optional(),
+  resourceId: z.string().trim().min(1).max(200).optional(),
 });
 
 @ApiTags('Audit trail')
@@ -28,7 +31,10 @@ export class AuditController {
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       if (cursorId) {
-        const anchor = await tx.auditEvent.findFirst({ where: { id: cursorId }, select: { id: true } });
+        const anchor = await tx.auditEvent.findFirst({
+          where: { id: cursorId, tenantId: auth.tenantId! },
+          select: { id: true },
+        });
         if (!anchor)
           throw Errors.badRequest('INVALID_CURSOR', 'The page cursor is not valid. Start from the first page.');
       }
@@ -38,6 +44,9 @@ export class AuditController {
           ...(query.action ? { action: query.action } : {}),
           ...(query.outcome ? { outcome: query.outcome } : {}),
           ...(query.correlationId ? { correlationId: query.correlationId } : {}),
+          ...(query.actorUserId ? { actorUserId: query.actorUserId } : {}),
+          ...(query.resourceType ? { resourceType: query.resourceType } : {}),
+          ...(query.resourceId ? { resourceId: query.resourceId } : {}),
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: query.limit + 1,

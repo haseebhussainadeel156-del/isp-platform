@@ -18,6 +18,7 @@ import { AppError, Errors } from '../common/errors';
 import type { AuthContext } from '../common/auth-context';
 import { decodeCursor, listQuerySchema, paged } from '../common/pagination';
 import { isUniqueViolation } from '../common/prisma-errors';
+import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
 import { RbacService } from '../rbac/rbac.service';
 
@@ -158,7 +159,7 @@ export class StaffService {
   }
 
   async list(auth: AuthContext, rawQuery: unknown) {
-    const query = listQuerySchema.parse(rawQuery ?? {});
+    const query = parseWith(listQuerySchema, rawQuery ?? {});
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
     const where: Prisma.UserMembershipWhereInput = {
       tenantId: auth.tenantId!,
@@ -272,10 +273,10 @@ export class StaffService {
             },
           });
         } else if (directMode && !alreadyRegistered && passwordHash) {
-          user = await tx.user.update({
-            where: { id: user.id },
-            data: { status: 'ACTIVE', passwordHash },
-          });
+          throw Errors.conflict(
+            'USER_INVITED_EXISTS',
+            'An invited account with that email already exists. Leave password blank to send a workspace invite instead.',
+          );
         }
 
         const membership = await tx.userMembership.create({
@@ -311,7 +312,7 @@ export class StaffService {
 
         await writeAudit(tx, {
           tenantId: auth.tenantId,
-          actorType: 'USER',
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
           action: directMode ? 'staff.created_direct' : 'staff.invited',
@@ -391,7 +392,7 @@ export class StaffService {
     }
 
     const chain = await this.rbac.loadChain(membershipId, auth.tenantId!);
-    if (!this.rbac.isAncestor(chain, auth.membershipId!, membershipId)) {
+    if (auth.membershipId && !this.rbac.isAncestor(chain, auth.membershipId, membershipId)) {
       throw Errors.forbidden('NOT_YOUR_TEAM', 'You can only change access for staff who report to you.');
     }
 
@@ -429,7 +430,7 @@ export class StaffService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'staff.permissions_updated',
@@ -596,14 +597,19 @@ export class StaffService {
     }
 
     const now = new Date();
-    const reassignedCount = await this.db.admin.$transaction(async (tx) => {
+    const { reassigned: reassignedCount, affectedDescendantsCount } = await this.db.admin.$transaction(async (tx) => {
       let reassigned = 0;
+      let frozen = 0;
       if (reassignToMembershipId) {
         const res = await tx.userMembership.updateMany({
           where: { tenantId: auth.tenantId!, parentMembershipId: target.id },
           data: { parentMembershipId: reassignToMembershipId },
         });
         reassigned = res.count;
+      } else {
+        frozen = await tx.userMembership.count({
+          where: { tenantId: auth.tenantId!, parentMembershipId: target.id, status: { not: 'DISABLED' } },
+        });
       }
       await tx.userMembership.update({ where: { id: target.id }, data: { status: 'DISABLED' } });
       await tx.session.updateMany({
@@ -630,6 +636,7 @@ export class StaffService {
           previousStatus: target.status,
           reassignToMembershipId: reassignToMembershipId ?? null,
           reassignedChildrenCount: reassigned,
+          affectedDescendantsCount: frozen,
         },
       });
       await enqueueEvent(tx, {
@@ -638,9 +645,9 @@ export class StaffService {
         aggregateId: target.id,
         type: 'staff.disabled',
         correlationId: auth.requestId,
-        payload: { membershipId: target.id, reassignedChildrenCount: reassigned },
+        payload: { membershipId: target.id, reassignedChildrenCount: reassigned, affectedDescendantsCount: frozen },
       });
-      return reassigned;
+      return { reassigned, affectedDescendantsCount: frozen };
     });
 
     return {
@@ -648,6 +655,7 @@ export class StaffService {
         membershipId: target.id,
         status: 'DISABLED' as const,
         alreadyDisabled: false,
+        affectedDescendantsCount,
         reassignedCount,
       },
     };

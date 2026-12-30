@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
@@ -10,6 +11,11 @@ import {
   executeImportSchema,
   validateImportSchema,
 } from './imports.service';
+
+const getImportQuerySchema = z.object({
+  status: z.enum(['PENDING', 'SUCCEEDED', 'FAILED', 'SKIPPED']).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).default(100),
+});
 
 @ApiTags('Imports & Exports')
 @ApiCookieAuth('isp_session')
@@ -37,10 +43,10 @@ export class ImportsController {
   getImport(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Query('status') status?: string,
-    @Query('limit') limit?: string,
+    @Query() rawQuery: Record<string, unknown>,
   ) {
-    return this.imports.getImport(auth, id, status, limit ? Number(limit) : 100);
+    const q = parseWith(getImportQuerySchema, rawQuery ?? {});
+    return this.imports.getImport(auth, id, q.status, q.limit);
   }
 
   @Post('imports/validate')
