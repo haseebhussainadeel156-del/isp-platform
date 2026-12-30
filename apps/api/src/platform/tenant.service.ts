@@ -1,6 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { getEnv, TENANT_SETTING_DEFAULTS } from '@isp/config';
+import {
+  PLATFORM_MODULES,
+  TENANT_SETTING_DEFAULTS,
+  entitlementSettingKey,
+  getEnv,
+  resolveTenantEntitlements,
+  type PlatformModule,
+} from '@isp/config';
 import { addHours, isValidTimeZone } from '@isp/domain';
 import { hashPassword, randomToken, sha256Hex, signSessionToken } from '@isp/auth';
 import { writeAudit } from '@isp/audit';
@@ -22,6 +29,10 @@ export const updateTenantSchema = z
 
 export const updateTenantTaxModeSchema = z.object({
   mode: z.enum(['TENANT_ONLY', 'PARTNER_OVERRIDE']),
+});
+
+export const updateEntitlementSchema = z.object({
+  value: z.boolean(),
 });
 
 export const PARTNER_TAX_MODE_SETTING_KEY = 'platform.partner_tax_mode';
@@ -239,6 +250,47 @@ export class TenantService {
     };
   }
 
+  async platformOverview() {
+    const since24h = new Date(Date.now() - 86_400_000);
+    const [
+      totalTenants,
+      activeTenants,
+      suspendedTenants,
+      totalBranches,
+      totalStaff,
+      totalSubscribers,
+      activeSubscribers,
+      franchises,
+      dealers,
+      subDealers,
+      audit24h,
+      denied24h,
+    ] = await Promise.all([
+      this.db.admin.tenant.count(),
+      this.db.admin.tenant.count({ where: { status: 'ACTIVE' } }),
+      this.db.admin.tenant.count({ where: { status: 'SUSPENDED' } }),
+      this.db.admin.branch.count(),
+      this.db.admin.user.count({ where: { isPlatformOwner: false } }),
+      this.db.admin.subscriber.count(),
+      this.db.admin.subscriber.count({ where: { status: 'ACTIVE' } }),
+      this.db.admin.partner.count({ where: { tier: 'FRANCHISE' } }),
+      this.db.admin.partner.count({ where: { tier: 'DEALER' } }),
+      this.db.admin.partner.count({ where: { tier: 'SUB_DEALER' } }),
+      this.db.admin.auditEvent.count({ where: { createdAt: { gte: since24h } } }),
+      this.db.admin.auditEvent.count({ where: { createdAt: { gte: since24h }, outcome: 'DENIED' } }),
+    ]);
+    return {
+      data: {
+        tenants: { total: totalTenants, active: activeTenants, suspended: suspendedTenants },
+        branches: totalBranches,
+        staff: totalStaff,
+        subscribers: { total: totalSubscribers, active: activeSubscribers },
+        partners: { total: franchises + dealers + subDealers, franchises, dealers, subDealers },
+        audit24h: { total: audit24h, denied: denied24h },
+      },
+    };
+  }
+
   async listTenants(rawQuery: unknown) {
     const query = parseWith(listTenantsQuerySchema, rawQuery ?? {});
     const where = {
@@ -258,7 +310,7 @@ export class TenantService {
       ...(query.cursor ? { cursor: { id: decodeCursor(query.cursor) }, skip: 1 } : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
-        _count: { select: { branches: true, memberships: true } },
+        _count: { select: { branches: true, memberships: true, subscribers: true, partners: true } },
         memberships: {
           where: { parentMembershipId: null },
           orderBy: { createdAt: 'asc' },
@@ -281,6 +333,8 @@ export class TenantService {
         createdAt: t.createdAt,
         branchCount: t._count.branches,
         staffCount: t._count.memberships,
+        subscriberCount: t._count.subscribers,
+        partnerCount: t._count.partners,
         owner: t.memberships[0] ? { email: t.memberships[0].user.email, name: t.memberships[0].user.name } : null,
       })),
       query.limit,
@@ -400,6 +454,47 @@ export class TenantService {
         metadata: { before: existing?.value ?? 'TENANT_ONLY', after: mode },
       });
       return { data: { tenantId: id, mode } };
+    });
+  }
+
+  async getTenantEntitlements(id: string) {
+    const tenant = await this.db.admin.tenant.findUnique({ where: { id }, select: { id: true } });
+    if (!tenant) throw Errors.notFound('TENANT_NOT_FOUND', 'ISP workspace not found.');
+    const keys = PLATFORM_MODULES.map((m) => entitlementSettingKey(m));
+    const rows = await this.db.admin.setting.findMany({ where: { tenantId: id, key: { in: keys } } });
+    const stored = new Map(rows.map((r) => [r.key, r.value]));
+    return { data: resolveTenantEntitlements(stored) };
+  }
+
+  async setTenantEntitlement(id: string, moduleName: string, enabled: boolean, actor: PlatformActor) {
+    if (!PLATFORM_MODULES.includes(moduleName as PlatformModule)) {
+      throw Errors.notFound('UNKNOWN_MODULE', `Unknown module: ${moduleName}`);
+    }
+    const storageKey = entitlementSettingKey(moduleName as PlatformModule);
+    return this.db.admin.$transaction(async (tx) => {
+      const tenant = await tx.tenant.findUnique({ where: { id }, select: { id: true } });
+      if (!tenant) throw Errors.notFound('TENANT_NOT_FOUND', 'ISP workspace not found.');
+      const existing = await tx.setting.findUnique({
+        where: { tenantId_key: { tenantId: id, key: storageKey } },
+      });
+      await tx.setting.upsert({
+        where: { tenantId_key: { tenantId: id, key: storageKey } },
+        create: { tenantId: id, key: storageKey, value: enabled, updatedByUserId: actor.userId },
+        update: { value: enabled, updatedByUserId: actor.userId },
+      });
+      await writeAudit(tx, {
+        tenantId: id,
+        actorType: 'PLATFORM_OWNER',
+        actorUserId: actor.userId,
+        action: 'platform.entitlement_updated',
+        resourceType: 'entitlement',
+        resourceId: `${id}:${moduleName}`,
+        ip: actor.ip,
+        userAgent: actor.userAgent,
+        correlationId: actor.requestId,
+        metadata: { module: moduleName, before: existing?.value ?? null, after: enabled },
+      });
+      return { data: { tenantId: id, module: moduleName, enabled } };
     });
   }
 

@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, ErrorState, LoadingState, useToast } from '@isp/ui';
+import { Badge, Button, ErrorState, Input, LoadingState, Modal, Select, useToast } from '@isp/ui';
 import { api, fetchMe, type MePayload } from '@/lib/api';
 import { t } from '@/lib/i18n';
 
@@ -13,11 +13,24 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   const pathname = usePathname();
   const qc = useQueryClient();
   const toast = useToast();
+  const [switcherOpen, setSwitcherOpen] = React.useState(false);
+  const [switchTenantId, setSwitchTenantId] = React.useState('');
+  const [switchReason, setSwitchReason] = React.useState('');
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
     queryFn: fetchMe,
     retry: false,
+  });
+
+  const switchTenantsQuery = useQuery({
+    queryKey: ['platform', 'tenants', 'switcher'],
+    enabled: Boolean(switcherOpen && meQuery.data?.context.isPlatformOwner),
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; slug: string; status: string }> }>('/tenants', {
+        status: 'ACTIVE',
+        limit: 100,
+      })).data,
   });
 
   React.useEffect(() => {
@@ -84,6 +97,22 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
     }
   }
 
+  async function handleQuickSwitch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!switchTenantId) return;
+    try {
+      await api.post('/platform/switch-tenant', { tenantId: switchTenantId, reason: switchReason.trim() });
+      setSwitcherOpen(false);
+      setSwitchTenantId('');
+      setSwitchReason('');
+      await qc.invalidateQueries();
+      toast.push('Switched into tenant workspace (audited).', 'success');
+      router.push('/dashboard');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Switch failed', 'error');
+    }
+  }
+
   return (
     <div className="isp-shell">
       <nav className="isp-sidebar" aria-label="Primary navigation">
@@ -130,10 +159,58 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
             {me.context.branchId ? <Badge tone="neutral">Branch Scoped</Badge> : null}
             <span style={{ color: 'var(--isp-muted)', fontSize: 13 }}>{me.user.email}</span>
           </div>
-          <Button type="button" variant="secondary" size="sm" onClick={() => void handleLogout()}>
-            {t.common.signOut}
-          </Button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {me.context.isPlatformOwner ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSwitchTenantId('');
+                  setSwitchReason('');
+                  setSwitcherOpen(true);
+                }}
+              >
+                Switch ISP
+              </Button>
+            ) : null}
+            <Button type="button" variant="secondary" size="sm" onClick={() => void handleLogout()}>
+              {t.common.signOut}
+            </Button>
+          </div>
         </header>
+
+        <Modal open={switcherOpen} title="Switch ISP Workspace" onClose={() => setSwitcherOpen(false)}>
+          <form onSubmit={(e) => void handleQuickSwitch(e)}>
+            <Select
+              label="Active ISP Workspace"
+              required
+              value={switchTenantId}
+              onChange={(e) => setSwitchTenantId(e.target.value)}
+              options={[
+                { value: '', label: 'Select ISP…' },
+                ...(switchTenantsQuery.data ?? []).map((tr) => ({
+                  value: tr.id,
+                  label: `${tr.name} (${tr.slug})`,
+                })),
+              ]}
+            />
+            <Input
+              label="Reason (recorded in audit log)"
+              required
+              minLength={5}
+              placeholder="Support verification"
+              value={switchReason}
+              onChange={(e) => setSwitchReason(e.target.value)}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <Button type="button" variant="secondary" onClick={() => setSwitcherOpen(false)}>
+                {t.common.cancel}
+              </Button>
+              <Button type="submit">Enter workspace</Button>
+            </div>
+          </form>
+        </Modal>
 
         <main className="isp-content">{children(me)}</main>
       </div>

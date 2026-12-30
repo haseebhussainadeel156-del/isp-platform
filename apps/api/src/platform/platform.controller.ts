@@ -6,7 +6,7 @@ import { setAuthCookies } from '../auth/cookies';
 import { CurrentAuth, PlatformOnly, clientIp, userAgentOf } from '../common/decorators';
 import type { AuthContext } from '../common/auth-context';
 import { parseWith } from '../common/zod';
-import { TenantService, createTenantSchema, updateTenantSchema, updateTenantTaxModeSchema } from './tenant.service';
+import { TenantService, createTenantSchema, updateEntitlementSchema, updateTenantSchema, updateTenantTaxModeSchema } from './tenant.service';
 
 const switchTenantSchema = z.object({
   tenantId: z.string().uuid('Provide a valid tenant ID.'),
@@ -30,6 +30,13 @@ export class PlatformController {
       userAgent: userAgentOf(req),
       requestId: auth.requestId,
     });
+  }
+
+  @Get('platform/overview')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Cross-tenant platform overview metrics across all ISP workspaces' })
+  async overview() {
+    return this.tenants.platformOverview();
   }
 
   @Get('tenants')
@@ -82,6 +89,32 @@ export class PlatformController {
   ) {
     const input = parseWith(updateTenantTaxModeSchema, body);
     return this.tenants.setTenantTaxMode(id, input.mode, {
+      userId: auth.userId,
+      ip: clientIp(req),
+      userAgent: userAgentOf(req),
+      requestId: auth.requestId,
+    });
+  }
+
+  @Get('tenants/:id/entitlements')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Get module entitlements for a specific ISP workspace' })
+  async getTenantEntitlements(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.tenants.getTenantEntitlements(id);
+  }
+
+  @Put('tenants/:id/entitlements/:module')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Enable or disable a module entitlement for a specific ISP workspace (audited)' })
+  async setTenantEntitlement(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('module') moduleName: string,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    const input = parseWith(updateEntitlementSchema, body);
+    return this.tenants.setTenantEntitlement(id, moduleName, input.value, {
       userId: auth.userId,
       ip: clientIp(req),
       userAgent: userAgentOf(req),
