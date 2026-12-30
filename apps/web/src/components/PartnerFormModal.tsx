@@ -109,11 +109,24 @@ export function PartnerFormModal({
     enabled: open && canReadStaff,
     queryFn: async () =>
       (
-        await api.get<{ data: Array<{ membershipId: string; name: string; email: string }> }>('/staff', {
+        await api.get<{
+          data: Array<{
+            membershipId: string;
+            name: string;
+            email: string;
+            roleTemplateCode: string | null;
+            reportsToMembershipId: string | null;
+          }>;
+        }>('/staff', {
           limit: 100,
         })
       ).data,
   });
+
+  // ISP Owner accounts are root workspace owners, never partner staff.
+  const assignableStaff = (staffQuery.data ?? []).filter(
+    (s) => s.reportsToMembershipId !== null && s.roleTemplateCode !== 'isp_owner',
+  );
 
   React.useEffect(() => {
     if (!open) return;
@@ -196,7 +209,6 @@ export function PartnerFormModal({
           code: code.trim(),
           tier,
           parentPartnerId: tier === 'FRANCHISE' ? null : parentPartnerId || null,
-          currency,
         });
         toast.push(`${tierLabel(tier)} created with wallet.`, 'success');
       }
@@ -371,7 +383,7 @@ export function PartnerFormModal({
                 onChange={(e) => setMembershipId(e.target.value)}
                 options={[
                   { value: '', label: '(No linked staff login)' },
-                  ...(staffQuery.data ?? []).map((s) => ({ value: s.membershipId, label: `${s.name} (${s.email})` })),
+                  ...assignableStaff.map((s) => ({ value: s.membershipId, label: `${s.name} (${s.email})` })),
                 ]}
               />
             ) : (

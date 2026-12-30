@@ -245,6 +245,40 @@ export class SettingsService {
         },
         update: { value: nextValue as Prisma.InputJsonValue, updatedByUserId: auth.userId },
       });
+
+      let syncedWallets = 0;
+      let skippedWallets = 0;
+      if (settingKey === 'tenant.currency' && typeof nextValue === 'string') {
+        const newCurrency = nextValue.toUpperCase();
+        const wallets = await tx.partnerWallet.findMany({
+          where: { tenantId: auth.tenantId!, currency: { not: newCurrency } },
+          select: {
+            id: true,
+            availableBalanceMinor: true,
+            pendingBalanceMinor: true,
+            heldBalanceMinor: true,
+            iouBalanceMinor: true,
+          },
+        });
+        const zeroBalanceIds = wallets
+          .filter(
+            (w) =>
+              w.availableBalanceMinor === 0n &&
+              w.pendingBalanceMinor === 0n &&
+              w.heldBalanceMinor === 0n &&
+              w.iouBalanceMinor === 0n,
+          )
+          .map((w) => w.id);
+        skippedWallets = wallets.length - zeroBalanceIds.length;
+        if (zeroBalanceIds.length > 0) {
+          const updated = await tx.partnerWallet.updateMany({
+            where: { tenantId: auth.tenantId!, id: { in: zeroBalanceIds } },
+            data: { currency: newCurrency },
+          });
+          syncedWallets = updated.count;
+        }
+      }
+
       await writeAudit(tx, {
         tenantId: auth.tenantId,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
@@ -256,9 +290,21 @@ export class SettingsService {
         ip: auth.ip,
         userAgent: auth.userAgent,
         correlationId: auth.requestId,
-        metadata: { key: settingKey, before, after: nextValue },
+        metadata: {
+          key: settingKey,
+          before,
+          after: nextValue,
+          ...(settingKey === 'tenant.currency' ? { syncedWallets, skippedWallets } : {}),
+        },
       });
-      return { data: { key: saved.key, value: saved.value, updatedAt: saved.updatedAt.toISOString() } };
+      return {
+        data: {
+          key: saved.key,
+          value: saved.value,
+          updatedAt: saved.updatedAt.toISOString(),
+          ...(settingKey === 'tenant.currency' ? { syncedWallets, skippedWallets } : {}),
+        },
+      };
     });
   }
 }

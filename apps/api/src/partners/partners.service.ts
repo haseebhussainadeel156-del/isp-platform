@@ -10,6 +10,7 @@ import {
   type PartnerTier,
   type RateChainLink,
 } from '@isp/domain';
+import { ROOT_TEMPLATE_CODE } from '@isp/rbac';
 import type { AuthContext } from '../common/auth-context';
 import { Errors } from '../common/errors';
 import { isUniqueViolation } from '../common/prisma-errors';
@@ -450,6 +451,20 @@ export class PartnersService {
             ? currencySetting.value.toUpperCase()
             : 'USD');
 
+        if (input.membershipId) {
+          const mem = await tx.userMembership.findFirst({
+            where: { id: input.membershipId, tenantId: auth.tenantId! },
+            select: { id: true, parentMembershipId: true, roleTemplateCode: true },
+          });
+          if (!mem) throw Errors.badRequest('STAFF_NOT_FOUND', 'Staff account does not exist in this workspace.');
+          if (mem.parentMembershipId === null || mem.roleTemplateCode === ROOT_TEMPLATE_CODE) {
+            throw Errors.conflict(
+              'ISP_OWNER_CANNOT_LINK_AS_PARTNER_STAFF',
+              'The ISP Owner cannot be assigned as staff of a partner. Choose a staff member instead.',
+            );
+          }
+        }
+
         const partner = await tx.partner.create({
           data: {
             tenantId: auth.tenantId!,
@@ -537,9 +552,15 @@ export class PartnersService {
       if (input.membershipId) {
         const mem = await tx.userMembership.findFirst({
           where: { id: input.membershipId, tenantId: auth.tenantId! },
-          select: { id: true },
+          select: { id: true, parentMembershipId: true, roleTemplateCode: true },
         });
         if (!mem) throw Errors.badRequest('STAFF_NOT_FOUND', 'Staff account does not exist in this workspace.');
+        if (mem.parentMembershipId === null || mem.roleTemplateCode === ROOT_TEMPLATE_CODE) {
+          throw Errors.conflict(
+            'ISP_OWNER_CANNOT_LINK_AS_PARTNER_STAFF',
+            'The ISP Owner cannot be assigned as staff of a partner. Choose a staff member instead.',
+          );
+        }
       }
       const updated = await tx.partner.update({
         where: { id: before.id },
@@ -611,6 +632,12 @@ export class PartnersService {
       const byId = new Map(allPartners.map((p) => [p.id, p]));
       const target = byId.get(id);
       if (!target) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      if (target.tier === 'FRANCHISE') {
+        throw Errors.conflict(
+          'FRANCHISE_CANNOT_REASSIGN_PARENT',
+          'Franchises belong directly under the ISP and cannot be reassigned. Only Dealers and Sub-Dealers can change parent.',
+        );
+      }
 
       const newParent = input.newParentPartnerId ? byId.get(input.newParentPartnerId) ?? null : null;
       if (input.newParentPartnerId && !newParent) {

@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, ErrorState, Input, LoadingState, Select, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { CURRENCY_OPTIONS, LOCALE_OPTIONS, TIMEZONE_OPTIONS } from '@/lib/constants';
 import { t } from '@/lib/i18n';
 
 interface SettingRow {
@@ -13,7 +14,82 @@ interface SettingRow {
   isDefault: boolean;
 }
 
-function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: boolean; canReadTax: boolean; canManageTax: boolean }) {
+interface SettingSaveResponse {
+  data: {
+    key: string;
+    value: unknown;
+    syncedWallets?: number;
+    skippedWallets?: number;
+  };
+}
+
+interface SettingMeta {
+  title: string;
+  description: string;
+  group: 'regional' | 'billing' | 'security';
+}
+
+const SETTING_META: Record<string, SettingMeta> = {
+  'tenant.currency': {
+    title: 'Workspace Currency',
+    description: 'Default currency for packages, invoices, and new partner wallets. Updating also syncs any empty (zero-balance) partner wallets.',
+    group: 'regional',
+  },
+  'tenant.timezone': {
+    title: 'Timezone',
+    description: 'Used for billing cycles, due dates, daily reports, and time-based speed rules.',
+    group: 'regional',
+  },
+  'tenant.locale': {
+    title: 'Language & Format',
+    description: 'Default display language and number/date formatting for this workspace.',
+    group: 'regional',
+  },
+  'billing.currency_decimals': {
+    title: 'Decimal Places',
+    description: 'How many decimal places amounts use (for example 0 for PKR whole rupees, 2 for USD cents).',
+    group: 'billing',
+  },
+  'billing.enforce_price_step': {
+    title: 'Round Suggested Prices',
+    description: 'When turned on, prorated customer prices are rounded to the step size below.',
+    group: 'billing',
+  },
+  'billing.price_step': {
+    title: 'Price Rounding Step',
+    description: 'Rounding unit in minor currency units (for example 10 rounds PKR 1,083 to 1,080).',
+    group: 'billing',
+  },
+  'partner.rate_grandfathering_policy': {
+    title: 'Partner Rate Change Rule',
+    description: 'Choose whether existing partner rates stay unchanged until migrated, or update on the next renewal.',
+    group: 'billing',
+  },
+  'org.require_mfa': {
+    title: 'Require Two-Step Verification (MFA)',
+    description: 'Ask all staff in this workspace to verify logins with an authenticator app.',
+    group: 'security',
+  },
+};
+
+const MODULE_META: Record<string, { title: string; description: string }> = {
+  crm: { title: 'Subscriber CRM', description: 'Customer profiles, services, notes, documents, and import/export.' },
+  billing: { title: 'Billing & Invoicing', description: 'Subscriptions, renewal notices, invoices, payments, and ledger.' },
+  radius: { title: 'RADIUS & Policies', description: 'Speed policies, time-based allocations, and future router sync.' },
+  partners: { title: 'Partners & Resellers', description: 'Franchise, Dealer, and Sub-Dealer hierarchy, rates, and wallets.' },
+  ftth: { title: 'FTTH / Fiber Inventory', description: 'Future fiber/ONT asset and optical network management.' },
+  api: { title: 'API Access', description: 'External integrations and programmatic webhook/API access.' },
+};
+
+function SettingsContent({
+  canManage,
+  canReadTax,
+  canManageTax,
+}: {
+  canManage: boolean;
+  canReadTax: boolean;
+  canManageTax: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = React.useState('tenant');
@@ -32,9 +108,22 @@ function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: b
 
   async function saveSetting(key: string, value: unknown) {
     try {
-      await api.put(`/settings/${key}`, { value });
+      const res = await api.put<SettingSaveResponse>(`/settings/${key}`, { value });
       await qc.invalidateQueries({ queryKey: ['settings'] });
-      toast.push(`Updated ${key} (audited).`, 'success');
+      if (key === 'tenant.currency') {
+        await qc.invalidateQueries({ queryKey: ['partners'] });
+        await qc.invalidateQueries({ queryKey: ['packages'] });
+        const synced = res.data.syncedWallets ?? 0;
+        const skipped = res.data.skippedWallets ?? 0;
+        const extra =
+          synced > 0 || skipped > 0
+            ? ` (${synced} empty partner wallet(s) synced${skipped > 0 ? `, ${skipped} with balance kept unchanged` : ''}).`
+            : '.';
+        toast.push(`Workspace currency updated to ${String(value)}${extra}`, 'success');
+      } else {
+        const label = SETTING_META[key]?.title ?? key;
+        toast.push(`${label} saved.`, 'success');
+      }
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
     }
@@ -44,11 +133,17 @@ function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: b
     try {
       await api.put(`/settings/entitlements/${mod}`, { value: nextValue });
       await qc.invalidateQueries({ queryKey: ['settings', 'entitlements'] });
-      toast.push(`Module "${mod}" ${nextValue ? 'enabled' : 'disabled'}.`, 'success');
+      const label = MODULE_META[mod]?.title ?? mod.toUpperCase();
+      toast.push(`${label} ${nextValue ? 'enabled' : 'turned off'}.`, 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Failed to update module', 'error');
     }
   }
+
+  const rows = settingsQuery.data ?? [];
+  const regionalRows = rows.filter((r) => (SETTING_META[r.key]?.group ?? 'regional') === 'regional');
+  const billingRows = rows.filter((r) => SETTING_META[r.key]?.group === 'billing');
+  const securityRows = rows.filter((r) => SETTING_META[r.key]?.group === 'security');
 
   return (
     <div>
@@ -57,10 +152,10 @@ function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: b
         activeId={tab}
         onChange={setTab}
         items={[
-          { id: 'tenant', label: t.settings.tenantTab },
-          ...(canReadTax ? [{ id: 'tax', label: 'Tax (C-20)' }] : []),
-          { id: 'entitlements', label: t.settings.entitlementsTab },
-          { id: 'secrets', label: t.settings.secretsTab },
+          { id: 'tenant', label: 'General' },
+          ...(canReadTax ? [{ id: 'tax', label: 'Tax & VAT' }] : []),
+          { id: 'entitlements', label: 'Modules' },
+          { id: 'secrets', label: 'Secret Keys' },
         ]}
       />
 
@@ -68,12 +163,30 @@ function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: b
         settingsQuery.isLoading ? (
           <LoadingState />
         ) : settingsQuery.isError ? (
-          <ErrorState message="Could not load settings." />
+          <ErrorState message="Could not load settings." onRetry={() => void settingsQuery.refetch()} />
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {(settingsQuery.data ?? []).map((s) => (
-              <SettingEditor key={s.key} row={s} canManage={canManage} onSave={saveSetting} />
-            ))}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <SettingsSection
+              title="General & Regional"
+              subtitle="Currency, timezone, and language defaults for this ISP workspace."
+              rows={regionalRows}
+              canManage={canManage}
+              onSave={saveSetting}
+            />
+            <SettingsSection
+              title="Billing & Pricing Rules"
+              subtitle="Decimal precision, price rounding, and partner rate behavior."
+              rows={billingRows}
+              canManage={canManage}
+              onSave={saveSetting}
+            />
+            <SettingsSection
+              title="Security"
+              subtitle="Authentication rules for staff accounts."
+              rows={securityRows}
+              canManage={canManage}
+              onSave={saveSetting}
+            />
           </div>
         )
       ) : null}
@@ -82,29 +195,35 @@ function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: b
         entQuery.isLoading ? (
           <LoadingState />
         ) : entQuery.isError ? (
-          <ErrorState message="Could not load entitlements." onRetry={() => void entQuery.refetch()} />
+          <ErrorState message="Could not load modules." onRetry={() => void entQuery.refetch()} />
         ) : (
           <div className="isp-grid">
-            {Object.entries(entQuery.data ?? {}).map(([mod, enabled]) => (
-              <Card key={mod}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ textTransform: 'uppercase' }}>{mod}</strong>
-                  <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? 'Enabled' : 'Off'}</Badge>
-                </div>
-                {canManage ? (
-                  <div style={{ marginTop: 12 }}>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void toggleModule(mod, !enabled)}
-                    >
-                      {enabled ? 'Disable' : 'Enable'}
-                    </Button>
+            {Object.entries(entQuery.data ?? {}).map(([mod, enabled]) => {
+              const info = MODULE_META[mod] ?? { title: mod.toUpperCase(), description: '' };
+              return (
+                <Card key={mod}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <strong>{info.title}</strong>
+                    <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? 'On' : 'Off'}</Badge>
                   </div>
-                ) : null}
-              </Card>
-            ))}
+                  {info.description ? (
+                    <p style={{ margin: '8px 0 0', fontSize: 13, color: 'var(--isp-muted)' }}>{info.description}</p>
+                  ) : null}
+                  {canManage ? (
+                    <div style={{ marginTop: 12 }}>
+                      <Button
+                        type="button"
+                        variant={enabled ? 'secondary' : 'primary'}
+                        size="sm"
+                        onClick={() => void toggleModule(mod, !enabled)}
+                      >
+                        {enabled ? 'Turn Off' : 'Turn On'}
+                      </Button>
+                    </div>
+                  ) : null}
+                </Card>
+              );
+            })}
           </div>
         )
       ) : null}
@@ -113,20 +232,60 @@ function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: b
 
       {tab === 'secrets' ? (
         <Card>
-          <p style={{ marginTop: 0, color: 'var(--isp-muted)' }}>
-            Plaintext secrets are forbidden. Store references only (<code>env:VAR</code>, <code>vault:path</code>, or{' '}
-            <code>kms:key</code>).
+          <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>External Secret References</h2>
+          <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--isp-muted)' }}>
+            For security, passwords and API keys are never stored directly here. Save only a reference pointer such as{' '}
+            <code>env:SMTP_PASSWORD</code>, <code>vault:path/key</code>, or <code>kms:key-id</code>.
           </p>
-          <Input label="Secret key" value={secretKey} onChange={(e) => setSecretKey(e.target.value)} />
-          <Input label="Secret reference" value={secretRef} onChange={(e) => setSecretRef(e.target.value)} />
-          {canManage ? (
-            <Button type="button" onClick={() => void saveSetting(secretKey, secretRef)}>
-              Save reference
-            </Button>
-          ) : null}
+          <div style={{ maxWidth: 480 }}>
+            <Input
+              label="Setting Name"
+              value={secretKey}
+              onChange={(e) => setSecretKey(e.target.value)}
+              placeholder="smtp.password"
+            />
+            <Input
+              label="Reference Pointer"
+              value={secretRef}
+              onChange={(e) => setSecretRef(e.target.value)}
+              placeholder="env:SMTP_PASSWORD"
+            />
+            {canManage ? (
+              <Button type="button" onClick={() => void saveSetting(secretKey, secretRef)}>
+                Save Reference
+              </Button>
+            ) : null}
+          </div>
         </Card>
       ) : null}
     </div>
+  );
+}
+
+function SettingsSection({
+  title,
+  subtitle,
+  rows,
+  canManage,
+  onSave,
+}: {
+  title: string;
+  subtitle: string;
+  rows: SettingRow[];
+  canManage: boolean;
+  onSave: (key: string, value: unknown) => Promise<void>;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <Card>
+      <h2 style={{ margin: '0 0 2px', fontSize: 16 }}>{title}</h2>
+      <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--isp-muted)' }}>{subtitle}</p>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {rows.map((s) => (
+          <SettingEditor key={s.key} row={s} canManage={canManage} onSave={onSave} />
+        ))}
+      </div>
+    </Card>
   );
 }
 
@@ -139,76 +298,206 @@ function SettingEditor({
   canManage: boolean;
   onSave: (key: string, value: unknown) => Promise<void>;
 }) {
+  const meta = SETTING_META[row.key] ?? { title: row.key, description: '', group: 'regional' };
   const isBool = typeof row.value === 'boolean';
   const isNum = typeof row.value === 'number';
-  const isObj = typeof row.value === 'object' && row.value !== null;
-  const [val, setVal] = React.useState(isObj ? JSON.stringify(row.value) : String(row.value));
+  const [val, setVal] = React.useState(String(row.value));
   const toast = useToast();
 
   React.useEffect(() => {
-    setVal(isObj ? JSON.stringify(row.value) : String(row.value));
-  }, [row.value, isObj]);
+    setVal(String(row.value));
+  }, [row.value]);
 
   function handleSave() {
     if (isNum) {
       const parsed = Number(val);
       if (!Number.isFinite(parsed)) {
-        toast.push(`Enter a valid number for ${row.key}.`, 'error');
+        toast.push(`Enter a valid number for ${meta.title}.`, 'error');
         return;
       }
       void onSave(row.key, parsed);
       return;
     }
-    if (isObj) {
-      try {
-        void onSave(row.key, JSON.parse(val));
-      } catch {
-        toast.push(`Enter valid JSON for ${row.key}.`, 'error');
-      }
-      return;
-    }
     void onSave(row.key, val);
   }
 
-  return (
-    <Card>
-      <div
-        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
+  let control: React.ReactNode;
+  if (isBool) {
+    control = (
+      <Button
+        type="button"
+        variant={row.value ? 'primary' : 'secondary'}
+        size="sm"
+        disabled={!canManage}
+        onClick={() => void onSave(row.key, !row.value)}
       >
-        <div>
-          <strong>{row.key}</strong> {row.isDefault ? <Badge tone="neutral">default</Badge> : null}
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {isBool ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!canManage}
-              onClick={() => void onSave(row.key, !row.value)}
-            >
-              {row.value ? 'True (toggle)' : 'False (toggle)'}
-            </Button>
-          ) : (
-            <>
-              <input
-                className="isp-input"
-                style={{ width: 200 }}
-                disabled={!canManage}
-                value={val}
-                onChange={(e) => setVal(e.target.value)}
-                aria-label={row.key}
-              />
-              {canManage ? (
-                <Button type="button" size="sm" onClick={handleSave}>
-                  {t.common.save}
-                </Button>
-              ) : null}
-            </>
-          )}
-        </div>
+        {row.value ? 'On — Click to turn off' : 'Off — Click to turn on'}
+      </Button>
+    );
+  } else if (row.key === 'tenant.currency') {
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select
+          className="isp-select"
+          style={{ width: 250 }}
+          disabled={!canManage}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label={meta.title}
+        >
+          {CURRENCY_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        {canManage ? (
+          <Button type="button" size="sm" onClick={handleSave}>
+            Save
+          </Button>
+        ) : null}
       </div>
-    </Card>
+    );
+  } else if (row.key === 'tenant.timezone') {
+    const known = TIMEZONE_OPTIONS.some((o) => o.value === val);
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select
+          className="isp-select"
+          style={{ width: 250 }}
+          disabled={!canManage}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label={meta.title}
+        >
+          {!known ? <option value={val}>{val}</option> : null}
+          {TIMEZONE_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        {canManage ? (
+          <Button type="button" size="sm" onClick={handleSave}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+    );
+  } else if (row.key === 'tenant.locale') {
+    const known = LOCALE_OPTIONS.some((o) => o.value === val);
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select
+          className="isp-select"
+          style={{ width: 250 }}
+          disabled={!canManage}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label={meta.title}
+        >
+          {!known ? <option value={val}>{val}</option> : null}
+          {LOCALE_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        {canManage ? (
+          <Button type="button" size="sm" onClick={handleSave}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+    );
+  } else if (row.key === 'billing.currency_decimals') {
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select
+          className="isp-select"
+          style={{ width: 250 }}
+          disabled={!canManage}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label={meta.title}
+        >
+          <option value="0">0 decimals (whole units, e.g. PKR 1500)</option>
+          <option value="2">2 decimals (cents, e.g. USD 15.00)</option>
+          <option value="3">3 decimals</option>
+          <option value="4">4 decimals</option>
+        </select>
+        {canManage ? (
+          <Button type="button" size="sm" onClick={handleSave}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+    );
+  } else if (row.key === 'partner.rate_grandfathering_policy') {
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <select
+          className="isp-select"
+          style={{ width: 250 }}
+          disabled={!canManage}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label={meta.title}
+        >
+          <option value="GRANDFATHER_UNTIL_MIGRATION">Keep current rates until migrated</option>
+          <option value="NEXT_RENEWAL">Apply new rates on next renewal</option>
+        </select>
+        {canManage ? (
+          <Button type="button" size="sm" onClick={handleSave}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+    );
+  } else {
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <input
+          className="isp-input"
+          style={{ width: 160 }}
+          type={isNum ? 'number' : 'text'}
+          disabled={!canManage}
+          value={val}
+          onChange={(e) => setVal(e.target.value)}
+          aria-label={meta.title}
+        />
+        {canManage ? (
+          <Button type="button" size="sm" onClick={handleSave}>
+            Save
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: 16,
+        flexWrap: 'wrap',
+        paddingTop: 12,
+        borderTop: '1px solid var(--isp-border)',
+      }}
+    >
+      <div style={{ maxWidth: 520 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <strong style={{ fontSize: 14 }}>{meta.title}</strong>
+          {row.isDefault ? <Badge tone="neutral">Default</Badge> : <Badge tone="success">Customized</Badge>}
+        </div>
+        {meta.description ? (
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>{meta.description}</div>
+        ) : null}
+      </div>
+      {control}
+    </div>
   );
 }
 
@@ -254,7 +543,11 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
   const taxQuery = useQuery({
     queryKey: ['billing', 'tax-config'],
     queryFn: async () =>
-      (await api.get<{ data: { registrationNumber: string | null; compound: boolean; components: TaxComponent[] } }>('/billing/tax-config')).data,
+      (
+        await api.get<{
+          data: { registrationNumber: string | null; compound: boolean; components: TaxComponent[] };
+        }>('/billing/tax-config')
+      ).data,
   });
 
   React.useEffect(() => {
@@ -266,7 +559,8 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
   }, [taxQuery.data]);
 
   if (taxQuery.isLoading) return <LoadingState />;
-  if (taxQuery.isError) return <ErrorState message="Could not load tax configuration." onRetry={() => void taxQuery.refetch()} />;
+  if (taxQuery.isError)
+    return <ErrorState message="Could not load tax settings." onRetry={() => void taxQuery.refetch()} />;
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -277,9 +571,9 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
         components,
       });
       await qc.invalidateQueries({ queryKey: ['billing', 'tax-config'] });
-      toast.push('Tenant tax configuration saved.', 'success');
+      toast.push('Tax settings saved.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Failed to save tax configuration', 'error');
+      toast.push(err instanceof Error ? err.message : 'Failed to save tax settings', 'error');
     }
   }
 
@@ -301,16 +595,19 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
   return (
     <div style={{ display: 'grid', gap: 14 }}>
       <Card>
-        <p style={{ marginTop: 0, color: 'var(--isp-muted)', fontSize: 13 }}>
-          Default tenant-wide tax configuration (C-20). Frozen onto invoices at issuance. Partners inherit this config unless the Platform Owner enables <code>PARTNER_OVERRIDE</code> mode (C-29).
+        <h2 style={{ margin: '0 0 4px', fontSize: 16 }}>Default Tax &amp; VAT Setup</h2>
+        <p style={{ margin: '0 0 14px', color: 'var(--isp-muted)', fontSize: 13 }}>
+          Applied automatically when invoices are issued. Past invoices always keep the tax rate that was active when
+          they were created.
         </p>
         <form onSubmit={(e) => void handleSave(e)}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12, alignItems: 'center', marginBottom: 12 }}>
             <Input
-              label="Tax Registration / NTN / VAT #"
+              label="Tax Registration / NTN / VAT Number"
               disabled={!canManageTax}
               value={registrationNumber}
               onChange={(e) => setRegistrationNumber(e.target.value)}
+              placeholder="Optional"
             />
             <label style={{ display: 'flex', gap: 6, alignItems: 'center', paddingTop: 18, fontSize: 13 }}>
               <input
@@ -319,33 +616,52 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
                 checked={compound}
                 onChange={(e) => setCompound(e.target.checked)}
               />
-              Compound tax (stack by priority)
+              Apply taxes one on top of another (compound)
             </label>
           </div>
           {components.length === 0 ? (
             <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginBottom: 10 }}>
-              No tax components configured yet (0% tax).
+              No taxes added yet (0% tax on invoices).
             </div>
           ) : (
             components.map((c, idx) => (
-              <div key={c.id} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 8, alignItems: 'end' }}>
+              <div
+                key={c.id}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '2fr 1fr 1fr 1fr auto',
+                  gap: 8,
+                  marginBottom: 8,
+                  alignItems: 'end',
+                }}
+              >
                 <Input
-                  label={idx === 0 ? 'Name' : ''}
+                  label={idx === 0 ? 'Tax Name' : ''}
                   disabled={!canManageTax}
                   value={c.name}
-                  onChange={(e) => setComponents((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))}
+                  onChange={(e) =>
+                    setComponents((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))
+                  }
+                  placeholder="GST / VAT"
                 />
                 <Input
-                  label={idx === 0 ? 'Rate (bps, 100=1%)' : ''}
+                  label={idx === 0 ? 'Rate (%)' : ''}
                   type="number"
+                  step="0.01"
+                  min={0}
+                  max={100}
                   disabled={!canManageTax}
-                  value={String(c.rateBps)}
+                  value={String(c.rateBps / 100)}
                   onChange={(e) =>
-                    setComponents((p) => p.map((x, i) => (i === idx ? { ...x, rateBps: Number(e.target.value) || 0 } : x)))
+                    setComponents((p) =>
+                      p.map((x, i) =>
+                        i === idx ? { ...x, rateBps: Math.round((Number(e.target.value) || 0) * 100) } : x,
+                      ),
+                    )
                   }
                 />
                 <Select
-                  label={idx === 0 ? 'Mode' : ''}
+                  label={idx === 0 ? 'Included or Added' : ''}
                   disabled={!canManageTax}
                   value={c.mode}
                   onChange={(e) =>
@@ -354,17 +670,19 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
                     )
                   }
                   options={[
-                    { value: 'EXCLUSIVE', label: 'Exclusive' },
-                    { value: 'INCLUSIVE', label: 'Inclusive' },
+                    { value: 'EXCLUSIVE', label: 'Added on top' },
+                    { value: 'INCLUSIVE', label: 'Included in price' },
                   ]}
                 />
                 <Input
-                  label={idx === 0 ? 'Priority' : ''}
+                  label={idx === 0 ? 'Order' : ''}
                   type="number"
                   disabled={!canManageTax}
                   value={String(c.priority)}
                   onChange={(e) =>
-                    setComponents((p) => p.map((x, i) => (i === idx ? { ...x, priority: Number(e.target.value) || 0 } : x)))
+                    setComponents((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, priority: Number(e.target.value) || 0 } : x)),
+                    )
                   }
                 />
                 {canManageTax ? (
@@ -401,10 +719,10 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
                   ])
                 }
               >
-                + Add Component
+                + Add Tax
               </Button>
               <Button type="submit" size="sm">
-                Save Tax Configuration
+                Save Tax Settings
               </Button>
             </div>
           ) : null}
@@ -412,24 +730,30 @@ function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
       </Card>
 
       <Card>
-        <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Live Tax Preview</h3>
+        <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Test Tax Calculation</h3>
         <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
-          <Input label="Amount (minor units)" type="number" value={previewAmt} onChange={(e) => setPreviewAmt(e.target.value)} />
+          <Input
+            label="Sample Amount"
+            type="number"
+            value={previewAmt}
+            onChange={(e) => setPreviewAmt(e.target.value)}
+          />
           <Button type="button" size="sm" variant="secondary" onClick={() => void handlePreview()}>
-            Preview Saved Tax
+            Calculate
           </Button>
         </div>
         {previewResult ? (
           <div style={{ marginTop: 10, fontSize: 13 }}>
             <div>
-              Mode: <Badge tone="info">{previewResult.taxMode}</Badge> · Net: <strong>{previewResult.netMinor}</strong> · Tax:{' '}
-              <strong>{previewResult.taxMinor}</strong> · Total: <strong>{previewResult.totalMinor}</strong>
+              Mode: <Badge tone="info">{previewResult.taxMode}</Badge> · Subtotal:{' '}
+              <strong>{previewResult.netMinor}</strong> · Tax: <strong>{previewResult.taxMinor}</strong> · Total:{' '}
+              <strong>{previewResult.totalMinor}</strong>
             </div>
             {previewResult.lines.length > 0 ? (
               <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
                 {previewResult.lines.map((l, i) => (
                   <li key={`${l.name}-${i}`}>
-                    {l.name} ({l.rateBps / 100}% {l.mode}): {l.taxMinor}
+                    {l.name} ({l.rateBps / 100}% {l.mode === 'INCLUSIVE' ? 'included' : 'added'}): {l.taxMinor}
                   </li>
                 ))}
               </ul>

@@ -10,7 +10,7 @@ import { api } from '@/lib/api';
 export function useTenantCurrency(): { currency: string; isLoading: boolean } {
   const query = useQuery({
     queryKey: ['settings', 'tenant-currency'],
-    staleTime: 5 * 60_000,
+    staleTime: 30_000,
     queryFn: async () => {
       const rows = (await api.get<{ data: Array<{ key: string; value: unknown }> }>('/settings')).data;
       const found = rows.find((r) => r.key === 'tenant.currency')?.value;

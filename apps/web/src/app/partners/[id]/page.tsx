@@ -350,18 +350,20 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               <Button type="button" size="sm" onClick={() => setEditModalOpen(true)}>
                 Edit Partner
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setReassignParentId(p.parentPartnerId ?? '');
-                  setReassignReason('');
-                  setReassignOpen(true);
-                }}
-              >
-                Reassign Parent
-              </Button>
+              {p.tier !== 'FRANCHISE' ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setReassignParentId(p.parentPartnerId ?? '');
+                    setReassignReason('');
+                    setReassignOpen(true);
+                  }}
+                >
+                  Reassign Parent
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </div>
