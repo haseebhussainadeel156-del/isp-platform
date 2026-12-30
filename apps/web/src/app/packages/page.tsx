@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, ErrorState, Input, Modal, Select, Table, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
-import { CURRENCY_OPTIONS } from '@/lib/constants';
+import { useTenantCurrency } from '@/lib/useTenantCurrency';
 import { t } from '@/lib/i18n';
 
 interface PackageVersionRow {
@@ -50,7 +50,7 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
   const [billingCycleType, setBillingCycleType] = React.useState('CALENDAR_MONTH');
   const [downloadKbps, setDownloadKbps] = React.useState('50000');
   const [uploadKbps, setUploadKbps] = React.useState('25000');
-  const [currency, setCurrency] = React.useState('USD');
+  const { currency } = useTenantCurrency();
   const [standardRetailMinor, setStandardRetailMinor] = React.useState('4000');
   const [baseCostMinor, setBaseCostMinor] = React.useState('1500');
   const [taxFormula, setTaxFormula] = React.useState('');
@@ -288,12 +288,9 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <Input label="Download (kbps)" type="number" required value={downloadKbps} onChange={(e) => setDownloadKbps(e.target.value)} />
             <Input label="Upload (kbps)" type="number" required value={uploadKbps} onChange={(e) => setUploadKbps(e.target.value)} />
-            <Select
-              label="Currency"
-              value={currency}
-              onChange={(e) => setCurrency(e.target.value)}
-              options={CURRENCY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))}
-            />
+            <div style={{ display: 'flex', alignItems: 'center', fontSize: 13, paddingTop: 14 }}>
+              Currency: <Badge tone="info">{currency}</Badge>
+            </div>
             <Input label="Standard Retail (minor)" type="number" required value={standardRetailMinor} onChange={(e) => setStandardRetailMinor(e.target.value)} />
             <Input label="Base Cost (minor)" type="number" required value={baseCostMinor} onChange={(e) => setBaseCostMinor(e.target.value)} />
           </div>

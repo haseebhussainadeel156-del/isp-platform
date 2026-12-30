@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
-import { CURRENCY_OPTIONS } from '@/lib/constants';
+import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface AddressObj {
   line1?: string;
@@ -164,11 +164,10 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const [trustPkgId, setTrustPkgId] = React.useState('');
   const [trustRetailMinor, setTrustRetailMinor] = React.useState('');
 
-  // Record Payment modal
+  const { currency: tenantCurrency } = useTenantCurrency();
   const [payOpen, setPayOpen] = React.useState(false);
   const [payMethod, setPayMethod] = React.useState<'CASH' | 'BANK_MANUAL'>('CASH');
   const [payAmount, setPayAmount] = React.useState('');
-  const [payCurrency, setPayCurrency] = React.useState('USD');
   const [payStrategy, setPayStrategy] = React.useState<'OLDEST_FIRST' | 'SPREAD' | 'FUND_NEW_ACTIVATION'>('OLDEST_FIRST');
   const [payPayer, setPayPayer] = React.useState('');
   const [payRef, setPayRef] = React.useState('');
@@ -188,16 +187,6 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     enabled: addSvcOpen || trustOpen,
     queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
   });
-  const settingsQuery = useQuery({
-    queryKey: ['settings', 'for-sub-currency'],
-    enabled: payOpen,
-    queryFn: async () => (await api.get<{ data: Array<{ key: string; value: unknown }> }>('/settings')).data,
-  });
-
-  React.useEffect(() => {
-    const tc = settingsQuery.data?.find((s) => s.key === 'tenant.currency')?.value;
-    if (typeof tc === 'string' && tc.length === 3) setPayCurrency(tc.toUpperCase());
-  }, [settingsQuery.data]);
 
   if (query.isLoading) return <LoadingState message="Loading subscriber profile…" />;
   if (query.isError || !query.data) return <ErrorState message="Could not load subscriber profile." onRetry={() => void query.refetch()} />;
@@ -385,7 +374,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         partnerId: p.header.partnerRef ?? null,
         method: payMethod,
         amountMinor: payAmount.trim(),
-        currency: payCurrency,
+        currency: tenantCurrency,
         allocationStrategy: payStrategy,
         payerName: payPayer.trim() || null,
         reference: payRef.trim() || null,
@@ -941,7 +930,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       {/* Record Payment Modal */}
       <Modal open={payOpen} title="Record Manual Payment" onClose={() => setPayOpen(false)}>
         <form onSubmit={(e) => void handleRecordPayment(e)}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'center' }}>
             <Select
               label="Method"
               value={payMethod}
@@ -951,12 +940,9 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                 { value: 'BANK_MANUAL', label: 'Bank Transfer (manual)' },
               ]}
             />
-            <Select
-              label="Currency"
-              value={payCurrency}
-              onChange={(e) => setPayCurrency(e.target.value)}
-              options={CURRENCY_OPTIONS.map((c) => ({ value: c.value, label: c.label }))}
-            />
+            <div style={{ fontSize: 13, paddingTop: 12 }}>
+              Currency: <Badge tone="info">{tenantCurrency}</Badge>
+            </div>
           </div>
           <Input label="Amount (minor units)" type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
           <Select

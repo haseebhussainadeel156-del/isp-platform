@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface PartnerProfile {
   id: string;
@@ -15,8 +16,14 @@ interface PartnerProfile {
   code: string;
   name: string;
   status: 'ACTIVE' | 'SUSPENDED' | 'INACTIVE';
+  branchId: string | null;
+  branch: { id: string; name: string; code: string } | null;
+  membershipId: string | null;
+  membership: { id: string; name: string; email: string } | null;
   contactEmail: string | null;
   contactPhone: string | null;
+  createdAt: string;
+  updatedAt: string;
   subscriberCount: number;
   taxMode: 'TENANT_ONLY' | 'PARTNER_OVERRIDE';
   hasTaxOverride: boolean;
@@ -69,11 +76,16 @@ function tierLabel(tier: string) {
 function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const { currency: tenantCurrency } = useTenantCurrency();
   const [tab, setTab] = React.useState('overview');
 
+  const canCreate = perms.has('partner.partner.create');
   const canUpdate = perms.has('partner.partner.update');
   const canAssign = perms.has('catalog.price.assign');
   const canManageTax = perms.has('billing.tax.manage');
+  const canReadBranches = perms.has('organization.branch.read');
+  const canReadStaff = perms.has('identity.user.read');
+  const canReadAudit = perms.has('system.audit.read');
   const canTopup = perms.has('partner.wallet.topup');
   const canAdjust = perms.has('partner.wallet.adjust');
   const canWithdraw = perms.has('partner.wallet.withdraw');
@@ -85,6 +97,16 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const allPartnersQuery = useQuery({
     queryKey: ['partners'],
     queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
+  });
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'for-partner-profile'],
+    enabled: canReadBranches && tab === 'overview',
+    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/branches', { limit: 100 })).data,
+  });
+  const staffQuery = useQuery({
+    queryKey: ['staff', 'for-partner-profile'],
+    enabled: canReadStaff && tab === 'overview',
+    queryFn: async () => (await api.get<{ data: Array<{ membershipId: string; name: string; email: string }> }>('/staff', { limit: 100 })).data,
   });
   const subsQuery = useQuery({
     queryKey: ['partners', 'subscribers', id],
@@ -113,7 +135,17 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         await api.get<{
           data: {
             grandfatheringPolicy: string;
-            assignments: Array<{ id: string; packageName: string; packageCode: string; wholesaleMinor: string; resellerRetailMinor: string | null; currency: string; effectiveFrom: string }>;
+            assignments: Array<{
+              id: string;
+              packageName: string;
+              packageCode: string;
+              wholesaleMinor: string;
+              resellerRetailMinor: string | null;
+              currency: string;
+              effectiveFrom: string;
+              effectiveTo: string | null;
+              reason: string | null;
+            }>;
           };
         }>(`/partners/${id}/assignments`)
       ).data,
@@ -128,12 +160,28 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
     enabled: tab === 'tax',
     queryFn: async () => (await api.get<{ data: TaxConfigPayload }>(`/partners/${id}/tax-config`)).data,
   });
+  const auditQuery = useQuery({
+    queryKey: ['audit', 'partner', id],
+    enabled: canReadAudit && tab === 'activity',
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; createdAt: string; actorType: string; action: string; outcome: string; metadata: unknown }> }>('/audit', { resourceId: id, limit: 50 })).data,
+  });
 
   // Overview edit state
   const [editName, setEditName] = React.useState('');
   const [editStatus, setEditStatus] = React.useState<'ACTIVE' | 'SUSPENDED' | 'INACTIVE'>('ACTIVE');
+  const [editBranchId, setEditBranchId] = React.useState('');
+  const [editMembershipId, setEditMembershipId] = React.useState('');
   const [editEmail, setEditEmail] = React.useState('');
   const [editPhone, setEditPhone] = React.useState('');
+  const [editIouCap, setEditIouCap] = React.useState('0');
+
+  // Create child downline modal
+  const [childOpen, setChildOpen] = React.useState(false);
+  const [childName, setChildName] = React.useState('');
+  const [childCode, setChildCode] = React.useState('');
+  const [childEmail, setChildEmail] = React.useState('');
+  const [childPhone, setChildPhone] = React.useState('');
 
   // Reassign modal
   const [reassignOpen, setReassignOpen] = React.useState(false);
@@ -144,6 +192,8 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const [assignPkgId, setAssignPkgId] = React.useState('');
   const [wholesaleMinor, setWholesaleMinor] = React.useState('');
   const [resellerRetailMinor, setResellerRetailMinor] = React.useState('');
+  const [rateEffectiveTo, setRateEffectiveTo] = React.useState('');
+  const [rateReason, setRateReason] = React.useState('');
 
   // Wallet action modal
   const [walletAction, setWalletAction] = React.useState<'deposit' | 'admin-credit' | 'withdraw' | 'transfer' | null>(null);
@@ -162,8 +212,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
     if (profileQuery.data) {
       setEditName(profileQuery.data.name);
       setEditStatus(profileQuery.data.status);
+      setEditBranchId(profileQuery.data.branchId ?? '');
+      setEditMembershipId(profileQuery.data.membershipId ?? '');
       setEditEmail(profileQuery.data.contactEmail ?? '');
       setEditPhone(profileQuery.data.contactPhone ?? '');
+      setEditIouCap(profileQuery.data.wallet?.iouCapMinor ?? '0');
     }
   }, [profileQuery.data]);
 
@@ -187,6 +240,8 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   }
 
   const p = profileQuery.data;
+  const childTier = p.tier === 'FRANCHISE' ? 'DEALER' : p.tier === 'DEALER' ? 'SUB_DEALER' : null;
+  const effectiveCurrency = p.wallet?.currency ?? tenantCurrency;
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -194,13 +249,43 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       await api.patch(`/partners/${id}`, {
         name: editName.trim(),
         status: editStatus,
+        branchId: canReadBranches ? editBranchId || null : undefined,
+        membershipId: canReadStaff ? editMembershipId || null : undefined,
         contactEmail: editEmail.trim() || null,
         contactPhone: editPhone.trim() || null,
+        iouCapMinor: editIouCap.trim() || '0',
       });
       await qc.invalidateQueries({ queryKey: ['partners'] });
-      toast.push('Partner updated.', 'success');
+      await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
+      toast.push('Partner profile updated.', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  }
+
+  async function handleCreateChild(e: React.FormEvent) {
+    e.preventDefault();
+    if (!childTier) return;
+    try {
+      await api.post('/partners', {
+        name: childName.trim(),
+        code: childCode.trim(),
+        tier: childTier,
+        parentPartnerId: p.id,
+        branchId: p.branchId,
+        contactEmail: childEmail.trim() || null,
+        contactPhone: childPhone.trim() || null,
+        currency: effectiveCurrency,
+      });
+      setChildOpen(false);
+      setChildName('');
+      setChildCode('');
+      setChildEmail('');
+      setChildPhone('');
+      await qc.invalidateQueries({ queryKey: ['partners'] });
+      toast.push(`${tierLabel(childTier)} created under ${p.name}.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Failed to create downline partner', 'error');
     }
   }
 
@@ -213,6 +298,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       });
       setReassignOpen(false);
       await qc.invalidateQueries({ queryKey: ['partners'] });
+      await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
       toast.push('Downline reassigned (rate chain validated).', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Reassignment blocked', 'error');
@@ -227,9 +313,14 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         packageId: assignPkgId,
         wholesaleMinor: wholesaleMinor.trim(),
         resellerRetailMinor: resellerRetailMinor.trim() || null,
+        currency: effectiveCurrency,
+        effectiveTo: rateEffectiveTo.trim() ? new Date(`${rateEffectiveTo}T23:59:59.000Z`).toISOString() : null,
+        reason: rateReason.trim() || null,
       });
       setWholesaleMinor('');
       setResellerRetailMinor('');
+      setRateEffectiveTo('');
+      setRateReason('');
       await qc.invalidateQueries({ queryKey: ['partners', 'assignments', id] });
       toast.push('Rate assignment saved (whole chain validated).', 'success');
     } catch (err) {
@@ -294,6 +385,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               <Badge tone="neutral">{p.code}</Badge>
               <Badge tone="info">{tierLabel(p.tier)}</Badge>
               <Badge tone={p.status === 'ACTIVE' ? 'success' : 'danger'}>{p.status}</Badge>
+              <Badge tone="neutral">{effectiveCurrency}</Badge>
             </div>
             <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
               Parent:{' '}
@@ -304,22 +396,25 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               ) : (
                 'ISP Direct (top-level)'
               )}{' '}
-              · Downline: <strong>{p.children.length}</strong> · Subscribers: <strong>{p.subscriberCount}</strong>
+              · Branch: <strong>{p.branch ? `${p.branch.name} (${p.branch.code})` : 'All'}</strong> · Downline:{' '}
+              <strong>{p.children.length}</strong> · Subscribers: <strong>{p.subscriberCount}</strong>
             </div>
           </div>
           {canUpdate ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setReassignParentId(p.parentPartnerId ?? '');
-                setReassignReason('');
-                setReassignOpen(true);
-              }}
-            >
-              Reassign Parent
-            </Button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setReassignParentId(p.parentPartnerId ?? '');
+                  setReassignReason('');
+                  setReassignOpen(true);
+                }}
+              >
+                Reassign Parent
+              </Button>
+            </div>
           ) : null}
         </div>
       </Card>
@@ -335,6 +430,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             { id: 'rates', label: 'Package Rates' },
             { id: 'wallet', label: 'Wallet' },
             { id: 'tax', label: `Tax Config${p.hasTaxOverride ? ' *' : ''}` },
+            ...(canReadAudit ? [{ id: 'activity', label: 'Activity' }] : []),
           ]}
         />
       </div>
@@ -356,6 +452,48 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             />
             <Input label="Contact Email" type="email" disabled={!canUpdate} value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
             <Input label="Contact Phone" disabled={!canUpdate} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+            {canReadBranches ? (
+              <Select
+                label="Assigned Branch"
+                disabled={!canUpdate}
+                value={editBranchId}
+                onChange={(e) => setEditBranchId(e.target.value)}
+                options={[
+                  { value: '', label: '(All / HQ)' },
+                  ...(branchesQuery.data ?? []).map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+                ]}
+              />
+            ) : (
+              <Input label="Assigned Branch" disabled value={p.branch ? `${p.branch.name} (${p.branch.code})` : 'All'} />
+            )}
+            {canReadStaff ? (
+              <Select
+                label="Linked Staff Login"
+                disabled={!canUpdate}
+                value={editMembershipId}
+                onChange={(e) => setEditMembershipId(e.target.value)}
+                options={[
+                  { value: '', label: '(No linked staff login)' },
+                  ...(staffQuery.data ?? []).map((s) => ({ value: s.membershipId, label: `${s.name} (${s.email})` })),
+                ]}
+              />
+            ) : (
+              <Input label="Linked Staff Login" disabled value={p.membership ? `${p.membership.name} (${p.membership.email})` : '—'} />
+            )}
+            <Input
+              label={`Wallet IOU Cap (minor units, ${effectiveCurrency})`}
+              type="number"
+              min={0}
+              disabled={!canUpdate}
+              value={editIouCap}
+              onChange={(e) => setEditIouCap(e.target.value)}
+              helperText="0 = uncapped; otherwise limits IOU clawbacks (C-17)"
+            />
+            <div style={{ fontSize: 12, color: 'var(--isp-muted)', alignSelf: 'center' }}>
+              <div>Code: <strong>{p.code}</strong> · Currency: <strong>{effectiveCurrency}</strong></div>
+              <div>Created: {new Date(p.createdAt).toLocaleString()}</div>
+              <div>Updated: {new Date(p.updatedAt).toLocaleString()}</div>
+            </div>
             {canUpdate ? (
               <div style={{ gridColumn: '1 / -1', textAlign: 'right' }}>
                 <Button type="submit">Save Profile</Button>
@@ -366,24 +504,33 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       ) : null}
 
       {tab === 'downline' ? (
-        <Table
-          rows={p.children}
-          emptyText={p.tier === 'SUB_DEALER' ? 'Sub-Dealers are the lowest tier and have no downline partners.' : 'No downline partners assigned yet.'}
-          columns={[
-            {
-              key: 'name',
-              header: 'Partner',
-              render: (c) => (
-                <Link href={`/partners/${c.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
-                  {c.name}
-                </Link>
-              ),
-            },
-            { key: 'code', header: 'Code', render: (c) => c.code },
-            { key: 'tier', header: 'Tier', render: (c) => <Badge tone="info">{tierLabel(c.tier)}</Badge> },
-            { key: 'status', header: 'Status', render: (c) => <Badge tone={c.status === 'ACTIVE' ? 'success' : 'danger'}>{c.status}</Badge> },
-          ]}
-        />
+        <div>
+          {canCreate && childTier ? (
+            <div style={{ marginBottom: 10 }}>
+              <Button type="button" size="sm" onClick={() => setChildOpen(true)}>
+                + Add {tierLabel(childTier)}
+              </Button>
+            </div>
+          ) : null}
+          <Table
+            rows={p.children}
+            emptyText={p.tier === 'SUB_DEALER' ? 'Sub-Dealers are the lowest tier and have no downline partners.' : 'No downline partners assigned yet.'}
+            columns={[
+              {
+                key: 'name',
+                header: 'Partner',
+                render: (c) => (
+                  <Link href={`/partners/${c.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                    {c.name}
+                  </Link>
+                ),
+              },
+              { key: 'code', header: 'Code', render: (c) => c.code },
+              { key: 'tier', header: 'Tier', render: (c) => <Badge tone="info">{tierLabel(c.tier)}</Badge> },
+              { key: 'status', header: 'Status', render: (c) => <Badge tone={c.status === 'ACTIVE' ? 'success' : 'danger'}>{c.status}</Badge> },
+            ]}
+          />
+        </div>
       ) : null}
 
       {tab === 'subscribers' ? (
@@ -420,7 +567,8 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           <Card>
             {assignmentsQuery.data ? (
               <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
-                Grandfathering policy: <strong>{assignmentsQuery.data.grandfatheringPolicy}</strong>
+                Grandfathering policy: <strong>{assignmentsQuery.data.grandfatheringPolicy}</strong> · Currency:{' '}
+                <Badge tone="info">{effectiveCurrency}</Badge>
               </div>
             ) : null}
             <Table
@@ -430,12 +578,13 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 { key: 'pkg', header: 'Package', render: (a) => `${a.packageName} (${a.packageCode})` },
                 { key: 'ws', header: 'Wholesale (minor)', render: (a) => `${a.currency} ${a.wholesaleMinor}` },
                 { key: 'ret', header: 'Reseller Retail', render: (a) => a.resellerRetailMinor ?? '—' },
-                { key: 'eff', header: 'Effective', render: (a) => new Date(a.effectiveFrom).toLocaleDateString() },
+                { key: 'eff', header: 'Effective', render: (a) => `${new Date(a.effectiveFrom).toLocaleDateString()}${a.effectiveTo ? ` → ${new Date(a.effectiveTo).toLocaleDateString()}` : ''}` },
+                { key: 'reason', header: 'Reason', render: (a) => a.reason ?? '—' },
               ]}
             />
             {canAssign ? (
               <form onSubmit={(e) => void handleAssignRate(e)} style={{ marginTop: 14 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
                   <Select
                     label="Package"
                     required
@@ -446,8 +595,10 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                       ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
                     ]}
                   />
-                  <Input label="Wholesale (minor)" type="number" required value={wholesaleMinor} onChange={(e) => setWholesaleMinor(e.target.value)} />
-                  <Input label="Reseller Retail (minor)" type="number" value={resellerRetailMinor} onChange={(e) => setResellerRetailMinor(e.target.value)} />
+                  <Input label={`Wholesale (${effectiveCurrency} minor)`} type="number" required value={wholesaleMinor} onChange={(e) => setWholesaleMinor(e.target.value)} />
+                  <Input label={`Reseller Retail (${effectiveCurrency} minor)`} type="number" value={resellerRetailMinor} onChange={(e) => setResellerRetailMinor(e.target.value)} />
+                  <Input label="Effective Until (optional)" type="date" value={rateEffectiveTo} onChange={(e) => setRateEffectiveTo(e.target.value)} />
+                  <Input label="Reason / Note" value={rateReason} onChange={(e) => setRateReason(e.target.value)} placeholder="Q1 partner rate" />
                 </div>
                 <Button type="submit" size="sm">
                   Save Rate Assignment
@@ -472,6 +623,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                   <span>Pending (2h): <strong>{walletQuery.data.wallet.pendingBalanceMinor}</strong></span>
                   <span>Held: <strong>{walletQuery.data.wallet.heldBalanceMinor}</strong></span>
                   <span>IOU: <strong>{walletQuery.data.wallet.iouBalanceMinor}</strong></span>
+                  <span>IOU Cap: <strong>{walletQuery.data.wallet.iouCapMinor === '0' ? 'Uncapped' : walletQuery.data.wallet.iouCapMinor}</strong></span>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {canTopup ? <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Deposit</Button> : null}
@@ -549,11 +701,14 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                       }
                     />
                     <Input
-                      label={idx === 0 ? 'Rate (bps, 100=1%)' : ''}
+                      label={idx === 0 ? 'Rate % (e.g. 15)' : ''}
                       type="number"
-                      value={String(c.rateBps)}
+                      step="0.01"
+                      value={String(c.rateBps / 100)}
                       onChange={(e) =>
-                        setTaxComponents((prev) => prev.map((x, i) => (i === idx ? { ...x, rateBps: Number(e.target.value) || 0 } : x)))
+                        setTaxComponents((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, rateBps: Math.round((Number(e.target.value) || 0) * 100) } : x)),
+                        )
                       }
                     />
                     <Select
@@ -627,6 +782,40 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         )
       ) : null}
 
+      {tab === 'activity' && canReadAudit ? (
+        auditQuery.isError ? (
+          <ErrorState message="Could not load partner activity." onRetry={() => void auditQuery.refetch()} />
+        ) : (
+          <Table
+            loading={auditQuery.isLoading}
+            rows={auditQuery.data ?? []}
+            emptyText="No audit activity recorded for this partner yet."
+            columns={[
+              { key: 'time', header: 'Time', render: (a) => new Date(a.createdAt).toLocaleString() },
+              { key: 'actor', header: 'Actor', render: (a) => <Badge tone="neutral">{a.actorType}</Badge> },
+              { key: 'action', header: 'Action', render: (a) => <strong>{a.action}</strong> },
+              { key: 'out', header: 'Outcome', render: (a) => <Badge tone={a.outcome === 'SUCCESS' ? 'success' : 'danger'}>{a.outcome}</Badge> },
+            ]}
+          />
+        )
+      ) : null}
+
+      {/* Create Downline Partner Modal */}
+      <Modal open={childOpen} title={childTier ? `Add ${tierLabel(childTier)} under ${p.name}` : 'Add Downline'} onClose={() => setChildOpen(false)}>
+        <form onSubmit={(e) => void handleCreateChild(e)}>
+          <Input label="Name" required value={childName} onChange={(e) => setChildName(e.target.value)} />
+          <Input label="Code" required placeholder={childTier === 'DEALER' ? 'DL-01' : 'SD-01'} value={childCode} onChange={(e) => setChildCode(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Input label="Contact Email" type="email" value={childEmail} onChange={(e) => setChildEmail(e.target.value)} />
+            <Input label="Contact Phone" value={childPhone} onChange={(e) => setChildPhone(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setChildOpen(false)}>Cancel</Button>
+            <Button type="submit">Create {childTier ? tierLabel(childTier) : ''}</Button>
+          </div>
+        </form>
+      </Modal>
+
       <Modal open={reassignOpen} title={`Reassign Parent — ${p.name}`} onClose={() => setReassignOpen(false)}>
         <form onSubmit={(e) => void handleReassign(e)}>
           <Select
@@ -642,17 +831,15 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           />
           <Input label="Reason (audited)" required value={reassignReason} onChange={(e) => setReassignReason(e.target.value)} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setReassignOpen(false)}>
-              Cancel
-            </Button>
+            <Button type="button" variant="secondary" onClick={() => setReassignOpen(false)}>Cancel</Button>
             <Button type="submit">Reassign</Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={Boolean(walletAction)} title={`Wallet — ${walletAction ?? ''}`} onClose={() => setWalletAction(null)}>
+      <Modal open={Boolean(walletAction)} title={`Wallet — ${walletAction ?? ''} (${effectiveCurrency})`} onClose={() => setWalletAction(null)}>
         <form onSubmit={(e) => void handleWalletSubmit(e)}>
-          <Input label="Amount (minor units)" type="number" required value={walletAmount} onChange={(e) => setWalletAmount(e.target.value)} />
+          <Input label={`Amount (${effectiveCurrency} minor units)`} type="number" required value={walletAmount} onChange={(e) => setWalletAmount(e.target.value)} />
           {walletAction === 'admin-credit' ? (
             <Select
               label="Credit Kind"
@@ -680,9 +867,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           ) : null}
           <Input label="Description" value={walletDesc} onChange={(e) => setWalletDesc(e.target.value)} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setWalletAction(null)}>
-              Cancel
-            </Button>
+            <Button type="button" variant="secondary" onClick={() => setWalletAction(null)}>Cancel</Button>
             <Button type="submit">Submit</Button>
           </div>
         </form>

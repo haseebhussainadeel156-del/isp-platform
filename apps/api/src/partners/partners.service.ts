@@ -49,15 +49,19 @@ export const createPartnerSchema = z.object({
   membershipId: z.string().uuid().nullable().optional(),
   contactEmail: z.string().trim().email().nullable().optional().or(z.literal('')),
   contactPhone: z.string().trim().max(40).nullable().optional(),
-  currency: z.string().trim().regex(/^[A-Z]{3}$/).default('USD'),
+  /** Defaults to the ISP workspace's `tenant.currency` setting when omitted. */
+  currency: z.string().trim().regex(/^[A-Z]{3}$/).optional(),
 });
 
 export const updatePartnerSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
     status: z.enum(['ACTIVE', 'SUSPENDED', 'INACTIVE']).optional(),
+    branchId: z.string().uuid().nullable().optional(),
+    membershipId: z.string().uuid().nullable().optional(),
     contactEmail: z.string().trim().email().nullable().optional().or(z.literal('')),
     contactPhone: z.string().trim().max(40).nullable().optional(),
+    iouCapMinor: z.coerce.bigint().min(0n).optional(),
     /** Rejected for resellers: lineage is immutable to resellers (WS-PRO-001). */
     parentPartnerId: z.string().uuid().nullable().optional(),
   })
@@ -72,7 +76,8 @@ export const assignPartnerPackageSchema = z.object({
   packageId: z.string().uuid(),
   wholesaleMinor: z.coerce.bigint().min(0n),
   resellerRetailMinor: z.coerce.bigint().min(0n).nullable().optional(),
-  currency: z.string().trim().regex(/^[A-Z]{3}$/).default('USD'),
+  /** Defaults to the ISP workspace's `tenant.currency` setting when omitted. */
+  currency: z.string().trim().regex(/^[A-Z]{3}$/).optional(),
   effectiveFrom: z.string().datetime({ offset: true }).optional(),
   effectiveTo: z.string().datetime({ offset: true }).nullable().optional(),
   reason: z.string().trim().max(400).nullable().optional(),
@@ -171,7 +176,7 @@ export class PartnersService {
         },
       });
       if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
-      const [subscriberCount, taxModeRow, overrideRow] = await Promise.all([
+      const [subscriberCount, taxModeRow, overrideRow, branch, membership] = await Promise.all([
         tx.subscriber.count({
           where: {
             tenantId: auth.tenantId!,
@@ -187,11 +192,22 @@ export class PartnersService {
           where: { tenantId_key: { tenantId: auth.tenantId!, key: partnerTaxSettingKey(partner.id) } },
           select: { value: true },
         }),
+        partner.branchId
+          ? tx.branch.findFirst({ where: { id: partner.branchId, tenantId: auth.tenantId! }, select: { id: true, name: true, code: true } })
+          : null,
+        partner.membershipId
+          ? tx.userMembership.findFirst({
+              where: { id: partner.membershipId, tenantId: auth.tenantId! },
+              select: { id: true, user: { select: { name: true, email: true } } },
+            })
+          : null,
       ]);
       const taxMode = taxModeRow?.value === 'PARTNER_OVERRIDE' ? 'PARTNER_OVERRIDE' : 'TENANT_ONLY';
       return {
         data: {
           ...toPartnerDto(partner),
+          branch,
+          membership: membership ? { id: membership.id, name: membership.user.name, email: membership.user.email } : null,
           parent: partner.parent,
           children: partner.children,
           subscriberCount,
@@ -388,6 +404,18 @@ export class PartnersService {
           throw Errors.conflict('INVALID_PARTNER_TIER', tierCheck.message);
         }
 
+        const currencySetting = input.currency
+          ? null
+          : await tx.setting.findUnique({
+              where: { tenantId_key: { tenantId: auth.tenantId!, key: 'tenant.currency' } },
+              select: { value: true },
+            });
+        const walletCurrency =
+          input.currency ??
+          (typeof currencySetting?.value === 'string' && /^[A-Z]{3}$/i.test(currencySetting.value)
+            ? currencySetting.value.toUpperCase()
+            : 'USD');
+
         const partner = await tx.partner.create({
           data: {
             tenantId: auth.tenantId!,
@@ -402,7 +430,7 @@ export class PartnersService {
             wallet: {
               create: {
                 tenantId: auth.tenantId!,
-                currency: input.currency,
+                currency: walletCurrency,
               },
             },
           },
@@ -449,19 +477,45 @@ export class PartnersService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const before = await tx.partner.findFirst({
         where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        include: { wallet: { select: { id: true, iouCapMinor: true } } },
       });
       if (!before) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      if (input.branchId) {
+        if (auth.branchId && input.branchId !== auth.branchId) {
+          throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'Cannot assign a partner to another branch.');
+        }
+        const branch = await tx.branch.findFirst({
+          where: { id: input.branchId, tenantId: auth.tenantId! },
+          select: { id: true },
+        });
+        if (!branch) throw Errors.badRequest('BRANCH_NOT_FOUND', 'Branch does not exist in this workspace.');
+      }
+      if (input.membershipId) {
+        const mem = await tx.userMembership.findFirst({
+          where: { id: input.membershipId, tenantId: auth.tenantId! },
+          select: { id: true },
+        });
+        if (!mem) throw Errors.badRequest('STAFF_NOT_FOUND', 'Staff account does not exist in this workspace.');
+      }
       const updated = await tx.partner.update({
         where: { id: before.id },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.branchId !== undefined ? { branchId: input.branchId } : {}),
+          ...(input.membershipId !== undefined ? { membershipId: input.membershipId } : {}),
           ...(input.contactEmail !== undefined
             ? { contactEmail: input.contactEmail === '' ? null : input.contactEmail }
             : {}),
           ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone } : {}),
         },
       });
+      if (input.iouCapMinor !== undefined && before.wallet) {
+        await tx.partnerWallet.update({
+          where: { id: before.wallet.id },
+          data: { iouCapMinor: input.iouCapMinor },
+        });
+      }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
@@ -474,8 +528,24 @@ export class PartnersService {
         userAgent: auth.userAgent,
         correlationId: auth.requestId,
         metadata: {
-          before: { name: before.name, status: before.status, contactEmail: before.contactEmail, contactPhone: before.contactPhone },
-          after: { name: updated.name, status: updated.status, contactEmail: updated.contactEmail, contactPhone: updated.contactPhone },
+          before: {
+            name: before.name,
+            status: before.status,
+            branchId: before.branchId,
+            membershipId: before.membershipId,
+            contactEmail: before.contactEmail,
+            contactPhone: before.contactPhone,
+            iouCapMinor: before.wallet?.iouCapMinor.toString() ?? null,
+          },
+          after: {
+            name: updated.name,
+            status: updated.status,
+            branchId: updated.branchId,
+            membershipId: updated.membershipId,
+            contactEmail: updated.contactEmail,
+            contactPhone: updated.contactPhone,
+            ...(input.iouCapMinor !== undefined ? { iouCapMinor: input.iouCapMinor.toString() } : {}),
+          },
         },
       });
       return { data: toPartnerDto(updated) };
@@ -679,6 +749,18 @@ export class PartnersService {
         effectiveFrom,
       );
 
+      const currencySetting = input.currency
+        ? null
+        : await tx.setting.findUnique({
+            where: { tenantId_key: { tenantId: auth.tenantId!, key: 'tenant.currency' } },
+            select: { value: true },
+          });
+      const assignCurrency =
+        input.currency ??
+        (typeof currencySetting?.value === 'string' && /^[A-Z]{3}$/i.test(currencySetting.value)
+          ? currencySetting.value.toUpperCase()
+          : 'USD');
+
       const created = await tx.resellerPackageAssignment.create({
         data: {
           tenantId: auth.tenantId!,
@@ -686,7 +768,7 @@ export class PartnersService {
           packageId: input.packageId,
           wholesaleMinor: input.wholesaleMinor,
           resellerRetailMinor: input.resellerRetailMinor ?? null,
-          currency: input.currency,
+          currency: assignCurrency,
           effectiveFrom,
           effectiveTo,
           reason: input.reason ?? null,
