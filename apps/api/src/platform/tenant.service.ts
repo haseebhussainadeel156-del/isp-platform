@@ -20,6 +20,12 @@ export const updateTenantSchema = z
   })
   .refine((v) => v.name !== undefined || v.status !== undefined, 'Provide a name or status to update.');
 
+export const updateTenantTaxModeSchema = z.object({
+  mode: z.enum(['TENANT_ONLY', 'PARTNER_OVERRIDE']),
+});
+
+export const PARTNER_TAX_MODE_SETTING_KEY = 'platform.partner_tax_mode';
+
 const listTenantsQuerySchema = listQuerySchema.extend({
   status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
   q: z.string().trim().max(100).optional(),
@@ -259,6 +265,10 @@ export class TenantService {
           take: 1,
           include: { user: { select: { email: true, name: true } } },
         },
+        settings: {
+          where: { key: PARTNER_TAX_MODE_SETTING_KEY },
+          select: { value: true },
+        },
       },
     });
     const page = paged(
@@ -267,6 +277,7 @@ export class TenantService {
         name: t.name,
         slug: t.slug,
         status: t.status,
+        taxMode: t.settings[0]?.value === 'PARTNER_OVERRIDE' ? 'PARTNER_OVERRIDE' : 'TENANT_ONLY',
         createdAt: t.createdAt,
         branchCount: t._count.branches,
         staffCount: t._count.memberships,
@@ -351,6 +362,44 @@ export class TenantService {
           createdAt: updated.createdAt,
         },
       };
+    });
+  }
+
+  async getTenantTaxMode(id: string) {
+    const tenant = await this.db.admin.tenant.findUnique({ where: { id }, select: { id: true } });
+    if (!tenant) throw Errors.notFound('TENANT_NOT_FOUND', 'ISP workspace not found.');
+    const row = await this.db.admin.setting.findUnique({
+      where: { tenantId_key: { tenantId: id, key: PARTNER_TAX_MODE_SETTING_KEY } },
+    });
+    const mode = row?.value === 'PARTNER_OVERRIDE' ? 'PARTNER_OVERRIDE' : 'TENANT_ONLY';
+    return { data: { tenantId: id, mode } };
+  }
+
+  async setTenantTaxMode(id: string, mode: 'TENANT_ONLY' | 'PARTNER_OVERRIDE', actor: PlatformActor) {
+    return this.db.admin.$transaction(async (tx) => {
+      const tenant = await tx.tenant.findUnique({ where: { id }, select: { id: true, slug: true } });
+      if (!tenant) throw Errors.notFound('TENANT_NOT_FOUND', 'ISP workspace not found.');
+      const existing = await tx.setting.findUnique({
+        where: { tenantId_key: { tenantId: id, key: PARTNER_TAX_MODE_SETTING_KEY } },
+      });
+      await tx.setting.upsert({
+        where: { tenantId_key: { tenantId: id, key: PARTNER_TAX_MODE_SETTING_KEY } },
+        create: { tenantId: id, key: PARTNER_TAX_MODE_SETTING_KEY, value: mode, updatedByUserId: actor.userId },
+        update: { value: mode, updatedByUserId: actor.userId },
+      });
+      await writeAudit(tx, {
+        tenantId: id,
+        actorType: 'PLATFORM_OWNER',
+        actorUserId: actor.userId,
+        action: 'platform.partner_tax_mode_updated',
+        resourceType: 'setting',
+        resourceId: `${id}:${PARTNER_TAX_MODE_SETTING_KEY}`,
+        ip: actor.ip,
+        userAgent: actor.userAgent,
+        correlationId: actor.requestId,
+        metadata: { before: existing?.value ?? 'TENANT_ONLY', after: mode },
+      });
+      return { data: { tenantId: id, mode } };
     });
   }
 

@@ -1,9 +1,10 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
 
@@ -57,10 +58,32 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const toast = useToast();
   const [tab, setTab] = React.useState('overview');
   const [noteBody, setNoteBody] = React.useState('');
+  const [editOpen, setEditOpen] = React.useState(false);
+  const [editName, setEditName] = React.useState('');
+  const [editPhone, setEditPhone] = React.useState('');
+  const [editEmail, setEditEmail] = React.useState('');
+  const [editPartnerRef, setEditPartnerRef] = React.useState('');
+  const [editTaxExempt, setEditTaxExempt] = React.useState(false);
+
+  const [activateTargetId, setActivateTargetId] = React.useState<string | null>(null);
+  const [activateDays, setActivateDays] = React.useState('30');
+  const [prorationPreview, setProrationPreview] = React.useState<{
+    periodStart: string;
+    periodEnd: string;
+    currency: string;
+    estimatedProratedMinor: string;
+    estimatedWholesaleMinor?: string;
+  } | null>(null);
 
   const query = useQuery({
     queryKey: ['subscribers', 'profile', id],
     queryFn: async () => (await api.get<{ data: ProfileData }>(`/subscribers/${id}`)).data,
+  });
+  const partnersQuery = useQuery({
+    queryKey: ['partners', 'for-sub-edit'],
+    enabled: editOpen,
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
   });
 
   if (query.isLoading) return <LoadingState message="Loading subscriber profile…" />;
@@ -116,6 +139,57 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     }
   }
 
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.patch(`/subscribers/${id}`, {
+        displayName: editName.trim(),
+        phone: editPhone.trim(),
+        email: editEmail.trim() || null,
+        partnerRef: editPartnerRef || null,
+        taxExempt: editTaxExempt,
+      });
+      setEditOpen(false);
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('Subscriber updated.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  }
+
+  async function handleProrationPreview() {
+    if (!activateTargetId) return;
+    try {
+      const res = (
+        await api.post<{ data: NonNullable<typeof prorationPreview> }>(
+          `/subscribers/${id}/services/${activateTargetId}/activate`,
+          { days: Number(activateDays) || 30, previewOnly: true, invoiceBehavior: 'NONE_PHASE_2' },
+        )
+      ).data;
+      setProrationPreview(res);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Preview failed', 'error');
+    }
+  }
+
+  async function handleConfirmActivate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activateTargetId) return;
+    try {
+      await api.post(`/subscribers/${id}/services/${activateTargetId}/activate`, {
+        days: Number(activateDays) || 30,
+        previewOnly: false,
+        invoiceBehavior: 'NONE_PHASE_2',
+      });
+      setActivateTargetId(null);
+      setProrationPreview(null);
+      await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
+      toast.push('Service activation queued.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Activation failed', 'error');
+    }
+  }
+
   return (
     <div>
       <Card>
@@ -130,13 +204,38 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             </div>
             <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
               {p.header.phone} {p.header.email ? `· ${p.header.email}` : ''} · Partner:{' '}
-              <strong>{p.header.partner ? `${p.header.partner.name} (${p.header.partner.tier})` : 'Direct ISP'}</strong>{' '}
+              {p.header.partner ? (
+                <Link href={`/partners/${p.header.partner.id}`} style={{ color: 'var(--isp-primary)', fontWeight: 600 }}>
+                  {p.header.partner.name} ({p.header.partner.tier})
+                </Link>
+              ) : (
+                <strong>Direct ISP</strong>
+              )}{' '}
               · Services: {p.header.serviceSummary.total} total ({p.header.serviceSummary.active} active, {p.header.serviceSummary.pending} pending)
             </div>
           </div>
           <div style={{ textAlign: 'right', fontSize: 12, color: 'var(--isp-muted)' }}>
             <div>{p.header.dueSummaryPlaceholder.message}</div>
             <div>Freshness: {new Date(p.header.freshnessAt).toLocaleTimeString()}</div>
+            {perms.has('subscriber.subscriber.update') ? (
+              <div style={{ marginTop: 6 }}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setEditName(p.header.displayName);
+                    setEditPhone(p.header.phone);
+                    setEditEmail(p.header.email ?? '');
+                    setEditPartnerRef(p.header.partnerRef ?? '');
+                    setEditTaxExempt(Boolean((p.overview as { taxExempt?: boolean }).taxExempt));
+                    setEditOpen(true);
+                  }}
+                >
+                  Edit / Assign Partner
+                </Button>
+              </div>
+            ) : null}
           </div>
         </div>
       </Card>
@@ -182,6 +281,20 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {perms.has('subscriber.service.activate') && s.status !== 'TERMINATED' ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setActivateTargetId(s.id);
+                          setActivateDays('30');
+                          setProrationPreview(null);
+                        }}
+                      >
+                        Activate / Prorate
+                      </Button>
+                    ) : null}
                     {perms.has('subscriber.service.renew') && s.allowedCommands.includes('RENEW') ? (
                       <Button type="button" size="sm" variant="secondary" onClick={() => void runRenew(s.id)}>
                         Renew
@@ -209,6 +322,12 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                     ) : null}
                   </div>
                 </div>
+                {s.renewals.length > 0 ? (
+                  <div style={{ marginTop: 10, fontSize: 12, color: 'var(--isp-muted)' }}>
+                    Recent renewals:{' '}
+                    {s.renewals.slice(0, 3).map((r) => `${r.periodKey} (${r.days}d, ${r.currency} ${r.amountMinor})`).join(' · ')}
+                  </div>
+                ) : null}
               </Card>
             ))}
           </div>
@@ -300,6 +419,67 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           ]}
         />
       ) : null}
+
+      <Modal open={editOpen} title="Edit Subscriber & Partner Assignment" onClose={() => setEditOpen(false)}>
+        <form onSubmit={(e) => void handleSaveEdit(e)}>
+          <Input label="Display Name" required value={editName} onChange={(e) => setEditName(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Input label="Phone" required value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+            <Input label="Email" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+          </div>
+          <Select
+            label="Assigned Partner"
+            value={editPartnerRef}
+            onChange={(e) => setEditPartnerRef(e.target.value)}
+            options={[
+              { value: '', label: '(Direct ISP customer)' },
+              ...(partnersQuery.data ?? []).map((pt) => ({
+                value: pt.id,
+                label: `${pt.name} (${pt.tier} · ${pt.code})`,
+              })),
+            ]}
+          />
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 12 }}>
+            <input type="checkbox" checked={editTaxExempt} onChange={(e) => setEditTaxExempt(e.target.checked)} />
+            Tax exempt
+          </label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setEditOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit">Save Changes</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(activateTargetId)} title="Activate Service & Proration Preview" onClose={() => setActivateTargetId(null)}>
+        <form onSubmit={(e) => void handleConfirmActivate(e)}>
+          <p style={{ marginTop: 0, fontSize: 12, color: 'var(--isp-muted)' }}>
+            Preview fixed-30 proration (<code>monthly × days ÷ 30</code>) before confirming activation.
+          </p>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 10 }}>
+            <Input label="Activation Days (1–365)" type="number" min={1} max={365} required value={activateDays} onChange={(e) => setActivateDays(e.target.value)} />
+            <Button type="button" size="sm" variant="secondary" onClick={() => void handleProrationPreview()}>
+              Preview Cost
+            </Button>
+          </div>
+          {prorationPreview ? (
+            <Card>
+              <div style={{ fontSize: 13 }}>
+                <div>Period: <strong>{prorationPreview.periodStart.slice(0, 10)}</strong> → <strong>{prorationPreview.periodEnd.slice(0, 10)}</strong></div>
+                <div>Estimated Customer Retail (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedProratedMinor}</strong></div>
+                <div>Estimated Wholesale Cost (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedWholesaleMinor ?? '0'}</strong></div>
+              </div>
+            </Card>
+          ) : null}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+            <Button type="button" variant="secondary" onClick={() => setActivateTargetId(null)}>
+              Cancel
+            </Button>
+            <Button type="submit">Confirm Activation</Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

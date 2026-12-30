@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -6,7 +6,7 @@ import { setAuthCookies } from '../auth/cookies';
 import { CurrentAuth, PlatformOnly, clientIp, userAgentOf } from '../common/decorators';
 import type { AuthContext } from '../common/auth-context';
 import { parseWith } from '../common/zod';
-import { TenantService, createTenantSchema, updateTenantSchema } from './tenant.service';
+import { TenantService, createTenantSchema, updateTenantSchema, updateTenantTaxModeSchema } from './tenant.service';
 
 const switchTenantSchema = z.object({
   tenantId: z.string().uuid('Provide a valid tenant ID.'),
@@ -57,6 +57,31 @@ export class PlatformController {
   ) {
     const input = parseWith(updateTenantSchema, body);
     return this.tenants.updateTenant(id, input, {
+      userId: auth.userId,
+      ip: clientIp(req),
+      userAgent: userAgentOf(req),
+      requestId: auth.requestId,
+    });
+  }
+
+  @Get('tenants/:id/tax-mode')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Get Platform-Owner-controlled partner tax override mode (C-29)' })
+  async getTenantTaxMode(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.tenants.getTenantTaxMode(id);
+  }
+
+  @Put('tenants/:id/tax-mode')
+  @PlatformOnly()
+  @ApiOperation({ summary: 'Set partner tax mode for a tenant: TENANT_ONLY or PARTNER_OVERRIDE (C-29)' })
+  async setTenantTaxMode(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    const input = parseWith(updateTenantTaxModeSchema, body);
+    return this.tenants.setTenantTaxMode(id, input.mode, {
       userId: auth.userId,
       ip: clientIp(req),
       userAgent: userAgentOf(req),

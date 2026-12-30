@@ -14,6 +14,28 @@ import type { AuthContext } from '../common/auth-context';
 import { Errors } from '../common/errors';
 import { isUniqueViolation } from '../common/prisma-errors';
 import { DatabaseService } from '../database/database.module';
+import { PARTNER_TAX_MODE_SETTING_KEY } from '../platform/tenant.service';
+
+export const partnerTaxComponentSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  name: z.string().trim().min(1).max(100),
+  rateBps: z.number().int().min(0).max(10000),
+  mode: z.enum(['EXCLUSIVE', 'INCLUSIVE']),
+  priority: z.number().int().min(0).max(100),
+  roundingMode: z.enum(['HALF_UP', 'HALF_EVEN', 'TRUNCATE']).default('HALF_UP'),
+  appliesTo: z.array(z.enum(['RECURRING', 'ONE_TIME', 'FEE'])).min(1),
+});
+
+export const updatePartnerTaxConfigSchema = z.object({
+  registrationNumber: z.string().trim().max(80).nullable().optional(),
+  taxExempt: z.boolean().default(false),
+  compound: z.boolean().default(false),
+  components: z.array(partnerTaxComponentSchema).max(20).default([]),
+});
+
+export function partnerTaxSettingKey(partnerId: string): string {
+  return `partner.${partnerId}.tax_config`;
+}
 
 export const createPartnerSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -139,12 +161,42 @@ export class PartnersService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({
         where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
-        include: { wallet: true },
+        include: {
+          wallet: true,
+          parent: { select: { id: true, name: true, code: true, tier: true } },
+          children: {
+            select: { id: true, name: true, code: true, tier: true, status: true },
+            orderBy: [{ tier: 'asc' }, { name: 'asc' }],
+          },
+        },
       });
       if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      const [subscriberCount, taxModeRow, overrideRow] = await Promise.all([
+        tx.subscriber.count({
+          where: {
+            tenantId: auth.tenantId!,
+            partnerRef: partner.id,
+            ...(auth.branchId ? { branchId: auth.branchId } : {}),
+          },
+        }),
+        tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: PARTNER_TAX_MODE_SETTING_KEY } },
+          select: { value: true },
+        }),
+        tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: partnerTaxSettingKey(partner.id) } },
+          select: { value: true },
+        }),
+      ]);
+      const taxMode = taxModeRow?.value === 'PARTNER_OVERRIDE' ? 'PARTNER_OVERRIDE' : 'TENANT_ONLY';
       return {
         data: {
           ...toPartnerDto(partner),
+          parent: partner.parent,
+          children: partner.children,
+          subscriberCount,
+          taxMode,
+          hasTaxOverride: Boolean(overrideRow),
           wallet: partner.wallet
             ? {
                 id: partner.wallet.id,
@@ -158,6 +210,162 @@ export class PartnersService {
             : null,
         },
       };
+    });
+  }
+
+  async listSubscribers(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        select: { id: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      const rows = await tx.subscriber.findMany({
+        where: {
+          tenantId: auth.tenantId!,
+          partnerRef: partner.id,
+          ...(auth.branchId ? { branchId: auth.branchId } : {}),
+        },
+        select: {
+          id: true,
+          reference: true,
+          displayName: true,
+          phone: true,
+          email: true,
+          status: true,
+          _count: { select: { services: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+      return {
+        data: rows.map((s) => ({
+          id: s.id,
+          reference: s.reference,
+          displayName: s.displayName,
+          phone: s.phone,
+          email: s.email,
+          status: s.status,
+          serviceCount: s._count.services,
+        })),
+      };
+    });
+  }
+
+  async getTaxConfig(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        select: { id: true, name: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      const [taxModeRow, overrideRow, tenantTaxRow] = await Promise.all([
+        tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: PARTNER_TAX_MODE_SETTING_KEY } },
+          select: { value: true },
+        }),
+        tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: partnerTaxSettingKey(partner.id) } },
+          select: { value: true, updatedAt: true },
+        }),
+        tx.taxConfig.findUnique({ where: { tenantId: auth.tenantId! } }),
+      ]);
+      const taxMode = taxModeRow?.value === 'PARTNER_OVERRIDE' ? 'PARTNER_OVERRIDE' : 'TENANT_ONLY';
+      const tenantDefault = tenantTaxRow
+        ? {
+            registrationNumber: tenantTaxRow.registrationNumber,
+            compound: tenantTaxRow.compound,
+            components: (tenantTaxRow.components as unknown[]) ?? [],
+          }
+        : { registrationNumber: null, compound: false, components: [] };
+      const override = overrideRow?.value ? (overrideRow.value as Record<string, unknown>) : null;
+      return {
+        data: {
+          partnerId: partner.id,
+          taxMode,
+          usingOverride: taxMode === 'PARTNER_OVERRIDE' && Boolean(override),
+          override,
+          tenantDefault,
+        },
+      };
+    });
+  }
+
+  async updateTaxConfig(auth: AuthContext, id: string, input: z.infer<typeof updatePartnerTaxConfigSchema>) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        select: { id: true, name: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      const taxModeRow = await tx.setting.findUnique({
+        where: { tenantId_key: { tenantId: auth.tenantId!, key: PARTNER_TAX_MODE_SETTING_KEY } },
+        select: { value: true },
+      });
+      if (taxModeRow?.value !== 'PARTNER_OVERRIDE') {
+        throw Errors.forbidden(
+          'PARTNER_TAX_OVERRIDE_DISABLED',
+          'Per-partner tax overrides are disabled for this ISP. Ask the Platform Owner to enable PARTNER_OVERRIDE mode.',
+        );
+      }
+      const key = partnerTaxSettingKey(partner.id);
+      const saved = await tx.setting.upsert({
+        where: { tenantId_key: { tenantId: auth.tenantId!, key } },
+        create: {
+          tenantId: auth.tenantId!,
+          key,
+          value: input as unknown as Prisma.InputJsonValue,
+          updatedByUserId: auth.userId,
+        },
+        update: {
+          value: input as unknown as Prisma.InputJsonValue,
+          updatedByUserId: auth.userId,
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.tax_config_updated',
+        resourceType: 'partner',
+        resourceId: partner.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: {
+          taxExempt: input.taxExempt,
+          compound: input.compound,
+          componentCount: input.components.length,
+        },
+      });
+      return { data: { partnerId: partner.id, override: saved.value, updatedAt: saved.updatedAt.toISOString() } };
+    });
+  }
+
+  async clearTaxConfig(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        select: { id: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      await tx.setting.deleteMany({
+        where: { tenantId: auth.tenantId!, key: partnerTaxSettingKey(partner.id) },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.tax_config_cleared',
+        resourceType: 'partner',
+        resourceId: partner.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+      });
+      return { data: { partnerId: partner.id, cleared: true } };
     });
   }
 

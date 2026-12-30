@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, ErrorState, Input, LoadingState, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, ErrorState, Input, LoadingState, Select, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
 import { t } from '@/lib/i18n';
@@ -13,7 +13,7 @@ interface SettingRow {
   isDefault: boolean;
 }
 
-function SettingsContent({ canManage }: { canManage: boolean }) {
+function SettingsContent({ canManage, canReadTax, canManageTax }: { canManage: boolean; canReadTax: boolean; canManageTax: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = React.useState('tenant');
@@ -58,6 +58,7 @@ function SettingsContent({ canManage }: { canManage: boolean }) {
         onChange={setTab}
         items={[
           { id: 'tenant', label: t.settings.tenantTab },
+          ...(canReadTax ? [{ id: 'tax', label: 'Tax (C-20)' }] : []),
           { id: 'entitlements', label: t.settings.entitlementsTab },
           { id: 'secrets', label: t.settings.secretsTab },
         ]}
@@ -107,6 +108,8 @@ function SettingsContent({ canManage }: { canManage: boolean }) {
           </div>
         )
       ) : null}
+
+      {tab === 'tax' && canReadTax ? <TaxSettingsTab canManageTax={canManageTax} /> : null}
 
       {tab === 'secrets' ? (
         <Card>
@@ -211,6 +214,229 @@ function SettingEditor({
 
 export default function SettingsPage() {
   return (
-    <AppShell>{(me) => <SettingsContent canManage={me.permissions.includes('system.settings.manage')} />}</AppShell>
+    <AppShell>
+      {(me) => (
+        <SettingsContent
+          canManage={me.permissions.includes('system.settings.manage')}
+          canReadTax={me.permissions.includes('billing.tax.read')}
+          canManageTax={me.permissions.includes('billing.tax.manage')}
+        />
+      )}
+    </AppShell>
+  );
+}
+
+interface TaxComponent {
+  id: string;
+  name: string;
+  rateBps: number;
+  mode: 'EXCLUSIVE' | 'INCLUSIVE';
+  priority: number;
+  roundingMode: 'HALF_UP' | 'HALF_EVEN' | 'TRUNCATE';
+  appliesTo: Array<'RECURRING' | 'ONE_TIME' | 'FEE'>;
+}
+
+function TaxSettingsTab({ canManageTax }: { canManageTax: boolean }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [registrationNumber, setRegistrationNumber] = React.useState('');
+  const [compound, setCompound] = React.useState(false);
+  const [components, setComponents] = React.useState<TaxComponent[]>([]);
+  const [previewAmt, setPreviewAmt] = React.useState('10000');
+  const [previewResult, setPreviewResult] = React.useState<{
+    taxMode: string;
+    netMinor: string;
+    taxMinor: string;
+    totalMinor: string;
+    lines: Array<{ name: string; rateBps: number; mode: string; taxMinor: string }>;
+  } | null>(null);
+
+  const taxQuery = useQuery({
+    queryKey: ['billing', 'tax-config'],
+    queryFn: async () =>
+      (await api.get<{ data: { registrationNumber: string | null; compound: boolean; components: TaxComponent[] } }>('/billing/tax-config')).data,
+  });
+
+  React.useEffect(() => {
+    if (taxQuery.data) {
+      setRegistrationNumber(taxQuery.data.registrationNumber ?? '');
+      setCompound(Boolean(taxQuery.data.compound));
+      setComponents(taxQuery.data.components ?? []);
+    }
+  }, [taxQuery.data]);
+
+  if (taxQuery.isLoading) return <LoadingState />;
+  if (taxQuery.isError) return <ErrorState message="Could not load tax configuration." onRetry={() => void taxQuery.refetch()} />;
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.put('/billing/tax-config', {
+        registrationNumber: registrationNumber.trim() || null,
+        compound,
+        components,
+      });
+      await qc.invalidateQueries({ queryKey: ['billing', 'tax-config'] });
+      toast.push('Tenant tax configuration saved.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Failed to save tax configuration', 'error');
+    }
+  }
+
+  async function handlePreview() {
+    try {
+      const res = (
+        await api.post<{ data: typeof previewResult }>('/billing/tax-preview', {
+          amountMinor: previewAmt.trim() || '0',
+          applicability: 'RECURRING',
+          exempt: false,
+        })
+      ).data;
+      setPreviewResult(res);
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Preview failed', 'error');
+    }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      <Card>
+        <p style={{ marginTop: 0, color: 'var(--isp-muted)', fontSize: 13 }}>
+          Default tenant-wide tax configuration (C-20). Frozen onto invoices at issuance. Partners inherit this config unless the Platform Owner enables <code>PARTNER_OVERRIDE</code> mode (C-29).
+        </p>
+        <form onSubmit={(e) => void handleSave(e)}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12, alignItems: 'center', marginBottom: 12 }}>
+            <Input
+              label="Tax Registration / NTN / VAT #"
+              disabled={!canManageTax}
+              value={registrationNumber}
+              onChange={(e) => setRegistrationNumber(e.target.value)}
+            />
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', paddingTop: 18, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                disabled={!canManageTax}
+                checked={compound}
+                onChange={(e) => setCompound(e.target.checked)}
+              />
+              Compound tax (stack by priority)
+            </label>
+          </div>
+          {components.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginBottom: 10 }}>
+              No tax components configured yet (0% tax).
+            </div>
+          ) : (
+            components.map((c, idx) => (
+              <div key={c.id} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr auto', gap: 8, marginBottom: 8, alignItems: 'end' }}>
+                <Input
+                  label={idx === 0 ? 'Name' : ''}
+                  disabled={!canManageTax}
+                  value={c.name}
+                  onChange={(e) => setComponents((p) => p.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))}
+                />
+                <Input
+                  label={idx === 0 ? 'Rate (bps, 100=1%)' : ''}
+                  type="number"
+                  disabled={!canManageTax}
+                  value={String(c.rateBps)}
+                  onChange={(e) =>
+                    setComponents((p) => p.map((x, i) => (i === idx ? { ...x, rateBps: Number(e.target.value) || 0 } : x)))
+                  }
+                />
+                <Select
+                  label={idx === 0 ? 'Mode' : ''}
+                  disabled={!canManageTax}
+                  value={c.mode}
+                  onChange={(e) =>
+                    setComponents((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, mode: e.target.value as 'EXCLUSIVE' | 'INCLUSIVE' } : x)),
+                    )
+                  }
+                  options={[
+                    { value: 'EXCLUSIVE', label: 'Exclusive' },
+                    { value: 'INCLUSIVE', label: 'Inclusive' },
+                  ]}
+                />
+                <Input
+                  label={idx === 0 ? 'Priority' : ''}
+                  type="number"
+                  disabled={!canManageTax}
+                  value={String(c.priority)}
+                  onChange={(e) =>
+                    setComponents((p) => p.map((x, i) => (i === idx ? { ...x, priority: Number(e.target.value) || 0 } : x)))
+                  }
+                />
+                {canManageTax ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="danger"
+                    onClick={() => setComponents((p) => p.filter((_, i) => i !== idx))}
+                  >
+                    Remove
+                  </Button>
+                ) : null}
+              </div>
+            ))
+          )}
+          {canManageTax ? (
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  setComponents((p) => [
+                    ...p,
+                    {
+                      id: `tax_${Date.now()}`,
+                      name: 'GST',
+                      rateBps: 1500,
+                      mode: 'EXCLUSIVE',
+                      priority: p.length + 1,
+                      roundingMode: 'HALF_UP',
+                      appliesTo: ['RECURRING', 'ONE_TIME', 'FEE'],
+                    },
+                  ])
+                }
+              >
+                + Add Component
+              </Button>
+              <Button type="submit" size="sm">
+                Save Tax Configuration
+              </Button>
+            </div>
+          ) : null}
+        </form>
+      </Card>
+
+      <Card>
+        <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Live Tax Preview</h3>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+          <Input label="Amount (minor units)" type="number" value={previewAmt} onChange={(e) => setPreviewAmt(e.target.value)} />
+          <Button type="button" size="sm" variant="secondary" onClick={() => void handlePreview()}>
+            Preview Saved Tax
+          </Button>
+        </div>
+        {previewResult ? (
+          <div style={{ marginTop: 10, fontSize: 13 }}>
+            <div>
+              Mode: <Badge tone="info">{previewResult.taxMode}</Badge> · Net: <strong>{previewResult.netMinor}</strong> · Tax:{' '}
+              <strong>{previewResult.taxMinor}</strong> · Total: <strong>{previewResult.totalMinor}</strong>
+            </div>
+            {previewResult.lines.length > 0 ? (
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {previewResult.lines.map((l, i) => (
+                  <li key={`${l.name}-${i}`}>
+                    {l.name} ({l.rateBps / 100}% {l.mode}): {l.taxMinor}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </Card>
+    </div>
   );
 }

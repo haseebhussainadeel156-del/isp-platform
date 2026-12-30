@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
@@ -9,6 +9,7 @@ import {
   createPartnerSchema,
   reassignParentSchema,
   updatePartnerSchema,
+  updatePartnerTaxConfigSchema,
 } from './partners.service';
 
 @ApiTags('Partners & Wallets (Model A)')
@@ -87,5 +88,37 @@ export class PartnersController {
     @Body() body: unknown,
   ) {
     return this.partners.assignPackage(auth, id, parseWith(assignPartnerPackageSchema, body));
+  }
+
+  @Get(':id/subscribers')
+  @RequirePermission('partner.partner.read')
+  @ApiOperation({ summary: 'List subscribers assigned to this partner' })
+  listSubscribers(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.partners.listSubscribers(auth, id);
+  }
+
+  @Get(':id/tax-config')
+  @RequirePermission('partner.partner.read')
+  @ApiOperation({ summary: 'Get effective tax config (partner override if enabled by Platform Owner, else tenant default)' })
+  getTaxConfig(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.partners.getTaxConfig(auth, id);
+  }
+
+  @Put(':id/tax-config')
+  @RequirePermission('billing.tax.manage')
+  @ApiOperation({ summary: 'Set per-partner tax override (requires Platform Owner mode PARTNER_OVERRIDE per C-29)' })
+  updateTaxConfig(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.partners.updateTaxConfig(auth, id, parseWith(updatePartnerTaxConfigSchema, body));
+  }
+
+  @Delete(':id/tax-config')
+  @RequirePermission('billing.tax.manage')
+  @ApiOperation({ summary: 'Clear per-partner tax override and revert to inheriting tenant default' })
+  clearTaxConfig(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.partners.clearTaxConfig(auth, id);
   }
 }

@@ -44,7 +44,6 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
     { href: '/areas', label: t.nav.areas, show: inTenant && perms.has('organization.area.read') },
     { href: '/packages', label: t.nav.packages, show: inTenant && perms.has('catalog.package.read') },
     { href: '/policies', label: t.nav.policies, show: inTenant && perms.has('catalog.policy.read') },
-    { href: '/pricing', label: t.nav.pricing, show: inTenant && perms.has('catalog.package.read') },
     { href: '/subscribers', label: t.nav.subscribers, show: inTenant && perms.has('subscriber.subscriber.read') },
     { href: '/search', label: t.nav.search, show: inTenant && perms.has('subscriber.subscriber.read') },
     { href: '/partners', label: t.nav.partners, show: inTenant && perms.has('partner.partner.read') },

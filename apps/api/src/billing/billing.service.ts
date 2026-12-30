@@ -582,7 +582,35 @@ export class BillingService {
   ) {
     const sub = await tx.subscriber.findFirst({ where: { id: input.subscriberId, tenantId: auth.tenantId! } });
     if (!sub) throw Errors.notFound('SUBSCRIBER_NOT_FOUND', 'Subscriber not found.');
-    const taxConfig = await this.getTaxConfigTx(tx, auth.tenantId!);
+    const effectivePartnerId = input.partnerId ?? sub.partnerRef ?? null;
+    let taxConfig = await this.getTaxConfigTx(tx, auth.tenantId!);
+    let taxExempt = sub.taxExempt;
+    if (effectivePartnerId) {
+      const modeRow = await tx.setting.findUnique({
+        where: { tenantId_key: { tenantId: auth.tenantId!, key: 'platform.partner_tax_mode' } },
+        select: { value: true },
+      });
+      if (modeRow?.value === 'PARTNER_OVERRIDE') {
+        const overrideRow = await tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: `partner.${effectivePartnerId}.tax_config` } },
+          select: { value: true },
+        });
+        if (overrideRow?.value && typeof overrideRow.value === 'object') {
+          const ov = overrideRow.value as {
+            registrationNumber?: string | null;
+            taxExempt?: boolean;
+            compound?: boolean;
+            components?: TaxConfig['components'];
+          };
+          taxConfig = {
+            registrationNumber: ov.registrationNumber ?? null,
+            compound: Boolean(ov.compound),
+            components: ov.components ?? [],
+          };
+          if (ov.taxExempt) taxExempt = true;
+        }
+      }
+    }
 
     let netSum = 0n;
     let taxSum = 0n;
@@ -597,7 +625,7 @@ export class BillingService {
         amountMinor: gross,
         config: taxConfig,
         applicability: line.applicability,
-        exempt: sub.taxExempt,
+        exempt: taxExempt,
       });
       taxModeSet.add(calc.taxMode);
       netSum += calc.netMinor;

@@ -13,6 +13,7 @@ interface TenantRow {
   name: string;
   slug: string;
   status: string;
+  taxMode: 'TENANT_ONLY' | 'PARTNER_OVERRIDE';
   branchCount: number;
   staffCount: number;
   owner: { email: string; name: string } | null;
@@ -166,6 +167,34 @@ function PlatformContent() {
                 key: 'status',
                 header: 'Status',
                 render: (r) => <Badge tone={r.status === 'ACTIVE' ? 'success' : 'danger'}>{r.status}</Badge>,
+              },
+              {
+                key: 'taxMode',
+                header: 'Tax Mode (C-29)',
+                render: (r) => (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      const next = r.taxMode === 'PARTNER_OVERRIDE' ? 'TENANT_ONLY' : 'PARTNER_OVERRIDE';
+                      try {
+                        await api.put(`/tenants/${r.id}/tax-mode`, { mode: next });
+                        await qc.invalidateQueries({ queryKey: ['platform', 'tenants'] });
+                        toast.push(
+                          next === 'PARTNER_OVERRIDE'
+                            ? `Enabled per-partner tax overrides for ${r.name}.`
+                            : `Set ${r.name} back to tenant-only tax.`,
+                          'success',
+                        );
+                      } catch (err) {
+                        toast.push(err instanceof Error ? err.message : 'Failed to update tax mode', 'error');
+                      }
+                    }}
+                  >
+                    {r.taxMode === 'PARTNER_OVERRIDE' ? 'Partner Override' : 'Tenant Only'}
+                  </Button>
+                ),
               },
               {
                 key: 'actions',

@@ -1,0 +1,697 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
+import { AppShell } from '@/components/AppShell';
+import { api } from '@/lib/api';
+
+interface PartnerProfile {
+  id: string;
+  parentPartnerId: string | null;
+  tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
+  code: string;
+  name: string;
+  status: 'ACTIVE' | 'SUSPENDED' | 'INACTIVE';
+  contactEmail: string | null;
+  contactPhone: string | null;
+  subscriberCount: number;
+  taxMode: 'TENANT_ONLY' | 'PARTNER_OVERRIDE';
+  hasTaxOverride: boolean;
+  parent: { id: string; name: string; code: string; tier: string } | null;
+  children: Array<{ id: string; name: string; code: string; tier: string; status: string }>;
+  wallet: {
+    id: string;
+    currency: string;
+    availableBalanceMinor: string;
+    pendingBalanceMinor: string;
+    heldBalanceMinor: string;
+    iouBalanceMinor: string;
+    iouCapMinor: string;
+  } | null;
+}
+
+interface TaxComponent {
+  id: string;
+  name: string;
+  rateBps: number;
+  mode: 'EXCLUSIVE' | 'INCLUSIVE';
+  priority: number;
+  roundingMode: 'HALF_UP' | 'HALF_EVEN' | 'TRUNCATE';
+  appliesTo: Array<'RECURRING' | 'ONE_TIME' | 'FEE'>;
+}
+
+interface TaxConfigPayload {
+  taxMode: 'TENANT_ONLY' | 'PARTNER_OVERRIDE';
+  usingOverride: boolean;
+  override: {
+    registrationNumber?: string | null;
+    taxExempt?: boolean;
+    compound?: boolean;
+    components?: TaxComponent[];
+  } | null;
+  tenantDefault: {
+    registrationNumber: string | null;
+    compound: boolean;
+    components: TaxComponent[];
+  };
+}
+
+function tierLabel(tier: string) {
+  if (tier === 'FRANCHISE') return 'Franchise';
+  if (tier === 'DEALER') return 'Dealer';
+  if (tier === 'SUB_DEALER') return 'Sub-Dealer';
+  return tier;
+}
+
+function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [tab, setTab] = React.useState('overview');
+
+  const canUpdate = perms.has('partner.partner.update');
+  const canAssign = perms.has('catalog.price.assign');
+  const canManageTax = perms.has('billing.tax.manage');
+  const canTopup = perms.has('partner.wallet.topup');
+  const canAdjust = perms.has('partner.wallet.adjust');
+  const canWithdraw = perms.has('partner.wallet.withdraw');
+
+  const profileQuery = useQuery({
+    queryKey: ['partners', 'profile', id],
+    queryFn: async () => (await api.get<{ data: PartnerProfile }>(`/partners/${id}`)).data,
+  });
+  const allPartnersQuery = useQuery({
+    queryKey: ['partners'],
+    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
+  });
+  const subsQuery = useQuery({
+    queryKey: ['partners', 'subscribers', id],
+    enabled: tab === 'subscribers',
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; reference: string; displayName: string; phone: string; status: string; serviceCount: number }> }>(`/partners/${id}/subscribers`)).data,
+  });
+  const walletQuery = useQuery({
+    queryKey: ['partners', 'wallet', id],
+    enabled: tab === 'wallet',
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: {
+            wallet: { currency: string; availableBalanceMinor: string; pendingBalanceMinor: string; heldBalanceMinor: string; iouBalanceMinor: string; iouCapMinor: string };
+            lines: Array<{ id: string; lineType: string; amountMinor: string; description: string | null; createdAt: string }>;
+          };
+        }>(`/partners/${id}/wallet`)
+      ).data,
+  });
+  const assignmentsQuery = useQuery({
+    queryKey: ['partners', 'assignments', id],
+    enabled: tab === 'rates',
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: {
+            grandfatheringPolicy: string;
+            assignments: Array<{ id: string; packageName: string; packageCode: string; wholesaleMinor: string; resellerRetailMinor: string | null; currency: string; effectiveFrom: string }>;
+          };
+        }>(`/partners/${id}/assignments`)
+      ).data,
+  });
+  const packagesQuery = useQuery({
+    queryKey: ['packages', 'for-partner-profile'],
+    enabled: tab === 'rates',
+    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
+  });
+  const taxQuery = useQuery({
+    queryKey: ['partners', 'tax-config', id],
+    enabled: tab === 'tax',
+    queryFn: async () => (await api.get<{ data: TaxConfigPayload }>(`/partners/${id}/tax-config`)).data,
+  });
+
+  // Overview edit state
+  const [editName, setEditName] = React.useState('');
+  const [editStatus, setEditStatus] = React.useState<'ACTIVE' | 'SUSPENDED' | 'INACTIVE'>('ACTIVE');
+  const [editEmail, setEditEmail] = React.useState('');
+  const [editPhone, setEditPhone] = React.useState('');
+
+  // Reassign modal
+  const [reassignOpen, setReassignOpen] = React.useState(false);
+  const [reassignParentId, setReassignParentId] = React.useState('');
+  const [reassignReason, setReassignReason] = React.useState('');
+
+  // Rate form
+  const [assignPkgId, setAssignPkgId] = React.useState('');
+  const [wholesaleMinor, setWholesaleMinor] = React.useState('');
+  const [resellerRetailMinor, setResellerRetailMinor] = React.useState('');
+
+  // Wallet action modal
+  const [walletAction, setWalletAction] = React.useState<'deposit' | 'admin-credit' | 'withdraw' | 'transfer' | null>(null);
+  const [walletAmount, setWalletAmount] = React.useState('');
+  const [walletDesc, setWalletDesc] = React.useState('');
+  const [creditKind, setCreditKind] = React.useState<'PROMO' | 'LOAN'>('PROMO');
+  const [transferToId, setTransferToId] = React.useState('');
+
+  // Tax override form
+  const [taxReg, setTaxReg] = React.useState('');
+  const [taxExempt, setTaxExempt] = React.useState(false);
+  const [taxCompound, setTaxCompound] = React.useState(false);
+  const [taxComponents, setTaxComponents] = React.useState<TaxComponent[]>([]);
+
+  React.useEffect(() => {
+    if (profileQuery.data) {
+      setEditName(profileQuery.data.name);
+      setEditStatus(profileQuery.data.status);
+      setEditEmail(profileQuery.data.contactEmail ?? '');
+      setEditPhone(profileQuery.data.contactPhone ?? '');
+    }
+  }, [profileQuery.data]);
+
+  React.useEffect(() => {
+    if (taxQuery.data?.override) {
+      setTaxReg(taxQuery.data.override.registrationNumber ?? '');
+      setTaxExempt(Boolean(taxQuery.data.override.taxExempt));
+      setTaxCompound(Boolean(taxQuery.data.override.compound));
+      setTaxComponents(taxQuery.data.override.components ?? []);
+    } else if (taxQuery.data) {
+      setTaxReg('');
+      setTaxExempt(false);
+      setTaxCompound(taxQuery.data.tenantDefault.compound);
+      setTaxComponents(taxQuery.data.tenantDefault.components ?? []);
+    }
+  }, [taxQuery.data]);
+
+  if (profileQuery.isLoading) return <LoadingState message="Loading partner profile…" />;
+  if (profileQuery.isError || !profileQuery.data) {
+    return <ErrorState message="Could not load partner profile." onRetry={() => void profileQuery.refetch()} />;
+  }
+
+  const p = profileQuery.data;
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.patch(`/partners/${id}`, {
+        name: editName.trim(),
+        status: editStatus,
+        contactEmail: editEmail.trim() || null,
+        contactPhone: editPhone.trim() || null,
+      });
+      await qc.invalidateQueries({ queryKey: ['partners'] });
+      toast.push('Partner updated.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  }
+
+  async function handleReassign(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.post(`/partners/${id}/reassign-parent`, {
+        newParentPartnerId: reassignParentId || null,
+        reason: reassignReason.trim(),
+      });
+      setReassignOpen(false);
+      await qc.invalidateQueries({ queryKey: ['partners'] });
+      toast.push('Downline reassigned (rate chain validated).', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Reassignment blocked', 'error');
+    }
+  }
+
+  async function handleAssignRate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!assignPkgId) return;
+    try {
+      await api.post(`/partners/${id}/assignments`, {
+        packageId: assignPkgId,
+        wholesaleMinor: wholesaleMinor.trim(),
+        resellerRetailMinor: resellerRetailMinor.trim() || null,
+      });
+      setWholesaleMinor('');
+      setResellerRetailMinor('');
+      await qc.invalidateQueries({ queryKey: ['partners', 'assignments', id] });
+      toast.push('Rate assignment saved (whole chain validated).', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Rate rejected', 'error');
+    }
+  }
+
+  async function handleWalletSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!walletAction) return;
+    const idempotencyKey = `${walletAction}:${id}:${Date.now()}`;
+    try {
+      const body: Record<string, unknown> = {
+        amountMinor: walletAmount.trim(),
+        idempotencyKey,
+        description: walletDesc.trim() || undefined,
+      };
+      if (walletAction === 'admin-credit') body.creditKind = creditKind;
+      if (walletAction === 'transfer') body.toPartnerId = transferToId;
+      await api.post(`/wallets/${id}/${walletAction}`, body);
+      setWalletAction(null);
+      setWalletAmount('');
+      setWalletDesc('');
+      await qc.invalidateQueries({ queryKey: ['partners', 'wallet', id] });
+      await qc.invalidateQueries({ queryKey: ['partners', 'profile', id] });
+      toast.push('Wallet updated.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Wallet operation failed', 'error');
+    }
+  }
+
+  async function handleSaveTaxOverride(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.put(`/partners/${id}/tax-config`, {
+        registrationNumber: taxReg.trim() || null,
+        taxExempt,
+        compound: taxCompound,
+        components: taxComponents,
+      });
+      await qc.invalidateQueries({ queryKey: ['partners', 'tax-config', id] });
+      await qc.invalidateQueries({ queryKey: ['partners', 'profile', id] });
+      toast.push('Partner tax override saved.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Failed to save tax override', 'error');
+    }
+  }
+
+  return (
+    <div>
+      <div style={{ marginBottom: 10, fontSize: 13 }}>
+        <Link href="/partners" style={{ color: 'var(--isp-primary)' }}>
+          ← Back to Partners
+        </Link>
+      </div>
+
+      <Card>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: 10, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h1 style={{ margin: 0, fontSize: 22 }}>{p.name}</h1>
+              <Badge tone="neutral">{p.code}</Badge>
+              <Badge tone="info">{tierLabel(p.tier)}</Badge>
+              <Badge tone={p.status === 'ACTIVE' ? 'success' : 'danger'}>{p.status}</Badge>
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
+              Parent:{' '}
+              {p.parent ? (
+                <Link href={`/partners/${p.parent.id}`} style={{ color: 'var(--isp-primary)' }}>
+                  {p.parent.name} ({tierLabel(p.parent.tier)})
+                </Link>
+              ) : (
+                'ISP Direct (top-level)'
+              )}{' '}
+              · Downline: <strong>{p.children.length}</strong> · Subscribers: <strong>{p.subscriberCount}</strong>
+            </div>
+          </div>
+          {canUpdate ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setReassignParentId(p.parentPartnerId ?? '');
+                setReassignReason('');
+                setReassignOpen(true);
+              }}
+            >
+              Reassign Parent
+            </Button>
+          ) : null}
+        </div>
+      </Card>
+
+      <div style={{ marginTop: 14 }}>
+        <Tabs
+          activeId={tab}
+          onChange={setTab}
+          items={[
+            { id: 'overview', label: 'Overview & Edit' },
+            { id: 'downline', label: `Downline (${p.children.length})` },
+            { id: 'subscribers', label: `Subscribers (${p.subscriberCount})` },
+            { id: 'rates', label: 'Package Rates' },
+            { id: 'wallet', label: 'Wallet' },
+            { id: 'tax', label: `Tax Config${p.hasTaxOverride ? ' *' : ''}` },
+          ]}
+        />
+      </div>
+
+      {tab === 'overview' ? (
+        <Card>
+          <form onSubmit={(e) => void handleSaveProfile(e)} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <Input label="Partner Name" required disabled={!canUpdate} value={editName} onChange={(e) => setEditName(e.target.value)} />
+            <Select
+              label="Status"
+              disabled={!canUpdate}
+              value={editStatus}
+              onChange={(e) => setEditStatus(e.target.value as typeof editStatus)}
+              options={[
+                { value: 'ACTIVE', label: 'Active' },
+                { value: 'SUSPENDED', label: 'Suspended' },
+                { value: 'INACTIVE', label: 'Inactive' },
+              ]}
+            />
+            <Input label="Contact Email" type="email" disabled={!canUpdate} value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+            <Input label="Contact Phone" disabled={!canUpdate} value={editPhone} onChange={(e) => setEditPhone(e.target.value)} />
+            {canUpdate ? (
+              <div style={{ gridColumn: '1 / -1', textAlign: 'right' }}>
+                <Button type="submit">Save Profile</Button>
+              </div>
+            ) : null}
+          </form>
+        </Card>
+      ) : null}
+
+      {tab === 'downline' ? (
+        <Table
+          rows={p.children}
+          emptyText={p.tier === 'SUB_DEALER' ? 'Sub-Dealers are the lowest tier and have no downline partners.' : 'No downline partners assigned yet.'}
+          columns={[
+            {
+              key: 'name',
+              header: 'Partner',
+              render: (c) => (
+                <Link href={`/partners/${c.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                  {c.name}
+                </Link>
+              ),
+            },
+            { key: 'code', header: 'Code', render: (c) => c.code },
+            { key: 'tier', header: 'Tier', render: (c) => <Badge tone="info">{tierLabel(c.tier)}</Badge> },
+            { key: 'status', header: 'Status', render: (c) => <Badge tone={c.status === 'ACTIVE' ? 'success' : 'danger'}>{c.status}</Badge> },
+          ]}
+        />
+      ) : null}
+
+      {tab === 'subscribers' ? (
+        subsQuery.isError ? (
+          <ErrorState message="Could not load assigned subscribers." onRetry={() => void subsQuery.refetch()} />
+        ) : (
+          <Table
+            loading={subsQuery.isLoading}
+            rows={subsQuery.data ?? []}
+            emptyText="No subscribers assigned to this partner yet. Assign from Subscribers → New Subscriber or Subscriber 360° Edit."
+            columns={[
+              {
+                key: 'ref',
+                header: 'Reference',
+                render: (s) => (
+                  <Link href={`/subscribers/${s.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                    {s.reference}
+                  </Link>
+                ),
+              },
+              { key: 'name', header: 'Name', render: (s) => s.displayName },
+              { key: 'phone', header: 'Phone', render: (s) => s.phone },
+              { key: 'services', header: 'Services', render: (s) => s.serviceCount },
+              { key: 'status', header: 'Status', render: (s) => <Badge tone={s.status === 'ACTIVE' ? 'success' : 'neutral'}>{s.status}</Badge> },
+            ]}
+          />
+        )
+      ) : null}
+
+      {tab === 'rates' ? (
+        assignmentsQuery.isError ? (
+          <ErrorState message="Could not load rate assignments." onRetry={() => void assignmentsQuery.refetch()} />
+        ) : (
+          <Card>
+            {assignmentsQuery.data ? (
+              <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
+                Grandfathering policy: <strong>{assignmentsQuery.data.grandfatheringPolicy}</strong>
+              </div>
+            ) : null}
+            <Table
+              rows={assignmentsQuery.data?.assignments ?? []}
+              emptyText="No package rates assigned yet."
+              columns={[
+                { key: 'pkg', header: 'Package', render: (a) => `${a.packageName} (${a.packageCode})` },
+                { key: 'ws', header: 'Wholesale (minor)', render: (a) => `${a.currency} ${a.wholesaleMinor}` },
+                { key: 'ret', header: 'Reseller Retail', render: (a) => a.resellerRetailMinor ?? '—' },
+                { key: 'eff', header: 'Effective', render: (a) => new Date(a.effectiveFrom).toLocaleDateString() },
+              ]}
+            />
+            {canAssign ? (
+              <form onSubmit={(e) => void handleAssignRate(e)} style={{ marginTop: 14 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                  <Select
+                    label="Package"
+                    required
+                    value={assignPkgId}
+                    onChange={(e) => setAssignPkgId(e.target.value)}
+                    options={[
+                      { value: '', label: 'Select package…' },
+                      ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
+                    ]}
+                  />
+                  <Input label="Wholesale (minor)" type="number" required value={wholesaleMinor} onChange={(e) => setWholesaleMinor(e.target.value)} />
+                  <Input label="Reseller Retail (minor)" type="number" value={resellerRetailMinor} onChange={(e) => setResellerRetailMinor(e.target.value)} />
+                </div>
+                <Button type="submit" size="sm">
+                  Save Rate Assignment
+                </Button>
+              </form>
+            ) : null}
+          </Card>
+        )
+      ) : null}
+
+      {tab === 'wallet' ? (
+        walletQuery.isError ? (
+          <ErrorState message="Could not load wallet." onRetry={() => void walletQuery.refetch()} />
+        ) : walletQuery.isLoading || !walletQuery.data ? (
+          <LoadingState />
+        ) : (
+          <div style={{ display: 'grid', gap: 12 }}>
+            <Card>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 13 }}>
+                  <span>Available: <strong>{walletQuery.data.wallet.currency} {walletQuery.data.wallet.availableBalanceMinor}</strong></span>
+                  <span>Pending (2h): <strong>{walletQuery.data.wallet.pendingBalanceMinor}</strong></span>
+                  <span>Held: <strong>{walletQuery.data.wallet.heldBalanceMinor}</strong></span>
+                  <span>IOU: <strong>{walletQuery.data.wallet.iouBalanceMinor}</strong></span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {canTopup ? <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Deposit</Button> : null}
+                  {canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>Admin Credit</Button> : null}
+                  {canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('transfer')}>Transfer</Button> : null}
+                  {canWithdraw ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>Withdraw</Button> : null}
+                </div>
+              </div>
+            </Card>
+            {walletQuery.data.lines.length === 0 ? (
+              <EmptyState message="No wallet journal lines yet." />
+            ) : (
+              <Table
+                rows={walletQuery.data.lines}
+                columns={[
+                  { key: 'time', header: 'Date', render: (l) => new Date(l.createdAt).toLocaleString() },
+                  { key: 'type', header: 'Type', render: (l) => <Badge tone="info">{l.lineType}</Badge> },
+                  { key: 'amt', header: 'Amount (minor)', render: (l) => l.amountMinor },
+                  { key: 'desc', header: 'Description', render: (l) => l.description ?? '—' },
+                ]}
+              />
+            )}
+          </div>
+        )
+      ) : null}
+
+      {tab === 'tax' ? (
+        taxQuery.isError ? (
+          <ErrorState message="Could not load tax configuration." onRetry={() => void taxQuery.refetch()} />
+        ) : taxQuery.isLoading || !taxQuery.data ? (
+          <LoadingState />
+        ) : (
+          <Card>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+              <Badge tone={taxQuery.data.taxMode === 'PARTNER_OVERRIDE' ? 'success' : 'neutral'}>
+                Mode: {taxQuery.data.taxMode}
+              </Badge>
+              <Badge tone={taxQuery.data.usingOverride ? 'info' : 'neutral'}>
+                {taxQuery.data.usingOverride ? 'Using partner override' : 'Inheriting tenant default'}
+              </Badge>
+            </div>
+            {taxQuery.data.taxMode === 'TENANT_ONLY' ? (
+              <div>
+                <p style={{ marginTop: 0, color: 'var(--isp-muted)', fontSize: 13 }}>
+                  Per-partner tax overrides are disabled for this ISP (controlled by the Platform Owner under C-29). All invoices for this partner inherit the ISP’s <strong>Settings → Tax</strong> configuration.
+                </p>
+                <div style={{ fontSize: 13 }}>
+                  <div>Registration #: <strong>{taxQuery.data.tenantDefault.registrationNumber || '—'}</strong></div>
+                  <div>Compound: <strong>{taxQuery.data.tenantDefault.compound ? 'Yes' : 'No'}</strong></div>
+                  <div>Components: <strong>{taxQuery.data.tenantDefault.components.length}</strong></div>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleSaveTaxOverride(e)}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
+                  <Input label="Partner Tax Registration / NTN #" value={taxReg} onChange={(e) => setTaxReg(e.target.value)} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 16, paddingTop: 18, fontSize: 13 }}>
+                    <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input type="checkbox" checked={taxExempt} onChange={(e) => setTaxExempt(e.target.checked)} />
+                      Tax Exempt
+                    </label>
+                    <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <input type="checkbox" checked={taxCompound} onChange={(e) => setTaxCompound(e.target.checked)} />
+                      Compound
+                    </label>
+                  </div>
+                </div>
+                {taxComponents.map((c, idx) => (
+                  <div key={c.id} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr auto', gap: 8, marginBottom: 8, alignItems: 'end' }}>
+                    <Input
+                      label={idx === 0 ? 'Component Name' : ''}
+                      value={c.name}
+                      onChange={(e) =>
+                        setTaxComponents((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))
+                      }
+                    />
+                    <Input
+                      label={idx === 0 ? 'Rate (bps, 100=1%)' : ''}
+                      type="number"
+                      value={String(c.rateBps)}
+                      onChange={(e) =>
+                        setTaxComponents((prev) => prev.map((x, i) => (i === idx ? { ...x, rateBps: Number(e.target.value) || 0 } : x)))
+                      }
+                    />
+                    <Select
+                      label={idx === 0 ? 'Mode' : ''}
+                      value={c.mode}
+                      onChange={(e) =>
+                        setTaxComponents((prev) => prev.map((x, i) => (i === idx ? { ...x, mode: e.target.value as 'EXCLUSIVE' | 'INCLUSIVE' } : x)))
+                      }
+                      options={[
+                        { value: 'EXCLUSIVE', label: 'Exclusive' },
+                        { value: 'INCLUSIVE', label: 'Inclusive' },
+                      ]}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      onClick={() => setTaxComponents((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ))}
+                <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setTaxComponents((prev) => [
+                        ...prev,
+                        {
+                          id: `tax_${Date.now()}`,
+                          name: 'GST',
+                          rateBps: 1500,
+                          mode: 'EXCLUSIVE',
+                          priority: prev.length + 1,
+                          roundingMode: 'HALF_UP',
+                          appliesTo: ['RECURRING', 'ONE_TIME', 'FEE'],
+                        },
+                      ])
+                    }
+                  >
+                    + Add Tax Component
+                  </Button>
+                  {canManageTax ? <Button type="submit" size="sm">Save Partner Tax Override</Button> : null}
+                  {canManageTax && taxQuery.data.override ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      onClick={async () => {
+                        if (!window.confirm('Clear this partner’s tax override and inherit tenant default?')) return;
+                        try {
+                          await api.delete(`/partners/${id}/tax-config`);
+                          await qc.invalidateQueries({ queryKey: ['partners', 'tax-config', id] });
+                          await qc.invalidateQueries({ queryKey: ['partners', 'profile', id] });
+                          toast.push('Reverted to tenant default tax config.', 'success');
+                        } catch (err) {
+                          toast.push(err instanceof Error ? err.message : 'Failed to clear override', 'error');
+                        }
+                      }}
+                    >
+                      Revert to Tenant Default
+                    </Button>
+                  ) : null}
+                </div>
+              </form>
+            )}
+          </Card>
+        )
+      ) : null}
+
+      <Modal open={reassignOpen} title={`Reassign Parent — ${p.name}`} onClose={() => setReassignOpen(false)}>
+        <form onSubmit={(e) => void handleReassign(e)}>
+          <Select
+            label="New Parent Partner"
+            value={reassignParentId}
+            onChange={(e) => setReassignParentId(e.target.value)}
+            options={[
+              { value: '', label: '(Top-level under ISP — Franchise only)' },
+              ...(allPartnersQuery.data ?? [])
+                .filter((x) => x.id !== p.id)
+                .map((x) => ({ value: x.id, label: `${x.name} (${x.tier})` })),
+            ]}
+          />
+          <Input label="Reason (audited)" required value={reassignReason} onChange={(e) => setReassignReason(e.target.value)} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setReassignOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit">Reassign</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(walletAction)} title={`Wallet — ${walletAction ?? ''}`} onClose={() => setWalletAction(null)}>
+        <form onSubmit={(e) => void handleWalletSubmit(e)}>
+          <Input label="Amount (minor units)" type="number" required value={walletAmount} onChange={(e) => setWalletAmount(e.target.value)} />
+          {walletAction === 'admin-credit' ? (
+            <Select
+              label="Credit Kind"
+              value={creditKind}
+              onChange={(e) => setCreditKind(e.target.value as 'PROMO' | 'LOAN')}
+              options={[
+                { value: 'PROMO', label: 'Promo (expense)' },
+                { value: 'LOAN', label: 'Loan (receivable)' },
+              ]}
+            />
+          ) : null}
+          {walletAction === 'transfer' ? (
+            <Select
+              label="Recipient Partner"
+              required
+              value={transferToId}
+              onChange={(e) => setTransferToId(e.target.value)}
+              options={[
+                { value: '', label: 'Select partner…' },
+                ...(allPartnersQuery.data ?? [])
+                  .filter((x) => x.id !== p.id)
+                  .map((x) => ({ value: x.id, label: `${x.name} (${x.tier})` })),
+              ]}
+            />
+          ) : null}
+          <Input label="Description" value={walletDesc} onChange={(e) => setWalletDesc(e.target.value)} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setWalletAction(null)}>
+              Cancel
+            </Button>
+            <Button type="submit">Submit</Button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
+
+export default function PartnerProfilePage() {
+  const params = useParams<{ id: string }>();
+  return <AppShell>{(me) => <PartnerProfileContent id={params.id} perms={new Set(me.permissions)} />}</AppShell>;
+}

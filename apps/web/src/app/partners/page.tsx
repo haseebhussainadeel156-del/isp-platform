@@ -1,8 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, EmptyState, ErrorState, Input, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
 import { t } from '@/lib/i18n';
@@ -10,10 +11,12 @@ import { t } from '@/lib/i18n';
 interface PartnerRow {
   id: string;
   parentPartnerId: string | null;
-  tier: string;
+  tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
   code: string;
   name: string;
   status: string;
+  contactEmail: string | null;
+  contactPhone: string | null;
   wallet: {
     currency: string;
     availableBalanceMinor: string;
@@ -23,85 +26,93 @@ interface PartnerRow {
   } | null;
 }
 
-interface PackageOption {
+interface PartnerTreeNode {
   id: string;
-  name: string;
+  tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
   code: string;
+  name: string;
+  status: string;
+  children: PartnerTreeNode[];
 }
 
-interface WalletStatement {
-  wallet: {
-    currency: string;
-    availableBalanceMinor: string;
-    pendingBalanceMinor: string;
-    heldBalanceMinor: string;
-    iouBalanceMinor: string;
-    phaseNote: string;
-  };
-  lines: Array<{ id: string; lineType: string; amountMinor: string; description: string | null; createdAt: string }>;
+function tierLabel(tier: string) {
+  if (tier === 'FRANCHISE') return 'Franchise';
+  if (tier === 'DEALER') return 'Dealer';
+  if (tier === 'SUB_DEALER') return 'Sub-Dealer';
+  return tier;
 }
 
-interface AssignmentData {
-  grandfatheringPolicy: string;
-  assignments: Array<{
-    id: string;
-    packageName: string;
-    packageCode: string;
-    wholesaleMinor: string;
-    resellerRetailMinor: string | null;
-    currency: string;
-    effectiveFrom: string;
-  }>;
+function TreeBranch({ node, depth = 0 }: { node: PartnerTreeNode; depth?: number }) {
+  return (
+    <div style={{ marginLeft: depth * 22, padding: '6px 0', borderLeft: depth > 0 ? '2px solid var(--isp-border)' : 'none', paddingLeft: depth > 0 ? 12 : 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <Link href={`/partners/${node.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+          {node.name}
+        </Link>
+        <Badge tone="neutral">{node.code}</Badge>
+        <Badge tone={node.tier === 'FRANCHISE' ? 'info' : node.tier === 'DEALER' ? 'warning' : 'neutral'}>
+          {tierLabel(node.tier)}
+        </Badge>
+        <Badge tone={node.status === 'ACTIVE' ? 'success' : 'danger'}>{node.status}</Badge>
+      </div>
+      {node.children.length > 0 ? (
+        <div style={{ marginTop: 4 }}>
+          {node.children.map((c) => (
+            <TreeBranch key={c.id} node={c} depth={depth + 1} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
-function PartnersContent({
-  canCreate,
-  canUpdate,
-  canAssign,
-}: {
-  canCreate: boolean;
-  canUpdate: boolean;
-  canAssign: boolean;
-}) {
+function PartnersContent({ canCreate }: { canCreate: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const [tab, setTab] = React.useState<'FRANCHISE' | 'DEALER' | 'SUB_DEALER' | 'TREE'>('FRANCHISE');
   const [open, setOpen] = React.useState(false);
-  const [tierFilter, setTierFilter] = React.useState('ALL');
-  const [selected, setSelected] = React.useState<PartnerRow | null>(null);
-  const [tab, setTab] = React.useState('wallet');
 
   const [name, setName] = React.useState('');
   const [code, setCode] = React.useState('');
-  const [tier, setTier] = React.useState('FRANCHISE');
+  const [tier, setTier] = React.useState<'FRANCHISE' | 'DEALER' | 'SUB_DEALER'>('FRANCHISE');
   const [parentPartnerId, setParentPartnerId] = React.useState('');
-
-  const [assignPkgId, setAssignPkgId] = React.useState('');
-  const [wholesaleMinor, setWholesaleMinor] = React.useState('');
-  const [resellerRetailMinor, setResellerRetailMinor] = React.useState('');
-
-  const [reassignOpen, setReassignOpen] = React.useState(false);
-  const [reassignParentId, setReassignParentId] = React.useState('');
-  const [reassignReason, setReassignReason] = React.useState('');
+  const [contactEmail, setContactEmail] = React.useState('');
+  const [contactPhone, setContactPhone] = React.useState('');
+  const [currency, setCurrency] = React.useState('USD');
 
   const listQuery = useQuery({
     queryKey: ['partners'],
     queryFn: async () => (await api.get<{ data: PartnerRow[] }>('/partners')).data,
   });
-  const packagesQuery = useQuery({
-    queryKey: ['packages', 'for-partners'],
-    enabled: Boolean(selected),
-    queryFn: async () => (await api.get<{ data: PackageOption[] }>('/packages')).data,
+
+  const treeQuery = useQuery({
+    queryKey: ['partners', 'tree'],
+    enabled: tab === 'TREE',
+    queryFn: async () => (await api.get<{ data: PartnerTreeNode[] }>('/partners/tree')).data,
   });
-  const walletQuery = useQuery({
-    queryKey: ['partners', 'wallet', selected?.id],
-    enabled: Boolean(selected && tab === 'wallet'),
-    queryFn: async () => (await api.get<{ data: WalletStatement }>(`/partners/${selected!.id}/wallet`)).data,
-  });
-  const assignmentsQuery = useQuery({
-    queryKey: ['partners', 'assignments', selected?.id],
-    enabled: Boolean(selected && tab === 'rates'),
-    queryFn: async () => (await api.get<{ data: AssignmentData }>(`/partners/${selected!.id}/assignments`)).data,
-  });
+
+  const partners = listQuery.data ?? [];
+  const byId = new Map(partners.map((p) => [p.id, p]));
+  const franchises = partners.filter((p) => p.tier === 'FRANCHISE');
+  const dealers = partners.filter((p) => p.tier === 'DEALER');
+  const subDealers = partners.filter((p) => p.tier === 'SUB_DEALER');
+
+  const parentOptions =
+    tier === 'DEALER'
+      ? franchises
+      : tier === 'SUB_DEALER'
+        ? dealers
+        : [];
+
+  function openCreateForTier(nextTier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER') {
+    setTier(nextTier);
+    setParentPartnerId('');
+    setName('');
+    setCode('');
+    setContactEmail('');
+    setContactPhone('');
+    setOpen(true);
+  }
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -110,266 +121,165 @@ function PartnersContent({
         name,
         code,
         tier,
-        parentPartnerId: parentPartnerId || null,
+        parentPartnerId: tier === 'FRANCHISE' ? null : parentPartnerId || null,
+        contactEmail: contactEmail.trim() || null,
+        contactPhone: contactPhone.trim() || null,
+        currency: currency.trim().toUpperCase() || 'USD',
       });
       setOpen(false);
-      setName('');
-      setCode('');
-      setParentPartnerId('');
       await qc.invalidateQueries({ queryKey: ['partners'] });
-      toast.push('Partner created with wallet shell.', 'success');
+      toast.push(`${tierLabel(tier)} created with wallet.`, 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Create failed', 'error');
     }
   }
 
-  async function handleAssign(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selected || !assignPkgId) return;
-    try {
-      await api.post(`/partners/${selected.id}/assignments`, {
-        packageId: assignPkgId,
-        wholesaleMinor: wholesaleMinor.trim(),
-        resellerRetailMinor: resellerRetailMinor.trim() ? resellerRetailMinor.trim() : null,
-      });
-      await qc.invalidateQueries({ queryKey: ['partners', 'assignments', selected.id] });
-      toast.push('Rate assignment saved (whole chain validated).', 'success');
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Rate chain rejected', 'error');
-    }
-  }
-
-  async function handleReassignParent(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selected) return;
-    try {
-      const updated = (
-        await api.post<{ data: PartnerRow }>(`/partners/${selected.id}/reassign-parent`, {
-          newParentPartnerId: reassignParentId || null,
-          reason: reassignReason.trim(),
-        })
-      ).data;
-      setReassignOpen(false);
-      setReassignReason('');
-      setSelected({ ...selected, parentPartnerId: updated.parentPartnerId });
-      await qc.invalidateQueries({ queryKey: ['partners'] });
-      toast.push('Partner downline reassigned (whole rate chain validated).', 'success');
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Reassignment blocked', 'error');
-    }
-  }
-
-  const partners = listQuery.data ?? [];
-  const filteredPartners = tierFilter === 'ALL' ? partners : partners.filter((p) => p.tier === tierFilter);
+  const activeRows = tab === 'FRANCHISE' ? franchises : tab === 'DEALER' ? dealers : subDealers;
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' }}>
         <h1 style={{ margin: 0, fontSize: 22 }}>{t.partners.title}</h1>
         {canCreate ? (
-          <Button type="button" onClick={() => setOpen(true)}>
-            {t.partners.createPartner}
-          </Button>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <Button type="button" size="sm" onClick={() => openCreateForTier('FRANCHISE')}>
+              + Franchise
+            </Button>
+            <Button type="button" size="sm" variant="secondary" onClick={() => openCreateForTier('DEALER')}>
+              + Dealer
+            </Button>
+            <Button type="button" size="sm" variant="secondary" onClick={() => openCreateForTier('SUB_DEALER')}>
+              + Sub-Dealer
+            </Button>
+          </div>
         ) : null}
       </div>
 
       <Tabs
-        activeId={tierFilter}
-        onChange={setTierFilter}
+        activeId={tab}
+        onChange={(id) => setTab(id as typeof tab)}
         items={[
-          { id: 'ALL', label: `All (${partners.length})` },
-          { id: 'FRANCHISE', label: `Franchises (${partners.filter((p) => p.tier === 'FRANCHISE').length})` },
-          { id: 'DEALER', label: `Dealers (${partners.filter((p) => p.tier === 'DEALER').length})` },
-          { id: 'SUB_DEALER', label: `Sub-Dealers (${partners.filter((p) => p.tier === 'SUB_DEALER').length})` },
+          { id: 'FRANCHISE', label: `Franchises (${franchises.length})` },
+          { id: 'DEALER', label: `Dealers (${dealers.length})` },
+          { id: 'SUB_DEALER', label: `Sub-Dealers (${subDealers.length})` },
+          { id: 'TREE', label: 'Hierarchy Tree' },
         ]}
       />
 
-      {listQuery.isError ? (
+      {tab === 'TREE' ? (
+        treeQuery.isLoading ? (
+          <LoadingState message="Loading hierarchy tree…" />
+        ) : treeQuery.isError ? (
+          <ErrorState message="Could not load partner tree." onRetry={() => void treeQuery.refetch()} />
+        ) : (treeQuery.data ?? []).length === 0 ? (
+          <EmptyState message="No partners yet. Create a Franchise to start the hierarchy." />
+        ) : (
+          <Card>
+            {(treeQuery.data ?? []).map((root) => (
+              <TreeBranch key={root.id} node={root} />
+            ))}
+          </Card>
+        )
+      ) : listQuery.isError ? (
         <ErrorState message="Could not load partners." onRetry={() => void listQuery.refetch()} />
       ) : (
         <Table
           loading={listQuery.isLoading}
-          rows={filteredPartners}
-          emptyText="No partners in this tier yet."
+          rows={activeRows}
+          emptyText={`No ${tierLabel(tab).toLowerCase()}s yet.`}
           columns={[
-            { key: 'name', header: 'Name', render: (p) => <strong>{p.name}</strong> },
+            {
+              key: 'name',
+              header: 'Name',
+              render: (p) => (
+                <Link href={`/partners/${p.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                  {p.name}
+                </Link>
+              ),
+            },
             { key: 'code', header: 'Code', render: (p) => p.code },
-            { key: 'tier', header: 'Tier', render: (p) => <Badge tone="info">{p.tier}</Badge> },
-            { key: 'status', header: 'Status', render: (p) => <Badge tone="success">{p.status}</Badge> },
+            ...(tab !== 'FRANCHISE'
+              ? [
+                  {
+                    key: 'parent',
+                    header: 'Upstream Parent',
+                    render: (p: PartnerRow) => {
+                      const parent = p.parentPartnerId ? byId.get(p.parentPartnerId) : null;
+                      return parent ? (
+                        <Link href={`/partners/${parent.id}`} style={{ color: 'var(--isp-primary)' }}>
+                          {parent.name} ({parent.code})
+                        </Link>
+                      ) : (
+                        '—'
+                      );
+                    },
+                  },
+                ]
+              : []),
+            {
+              key: 'contact',
+              header: 'Contact',
+              render: (p) => p.contactEmail || p.contactPhone || '—',
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              render: (p) => <Badge tone={p.status === 'ACTIVE' ? 'success' : 'danger'}>{p.status}</Badge>,
+            },
             {
               key: 'bal',
-              header: 'Wallet (shell)',
+              header: 'Wallet Available',
               render: (p) => (p.wallet ? `${p.wallet.currency} ${p.wallet.availableBalanceMinor}` : '—'),
             },
             {
               key: 'act',
               header: '',
               render: (p) => (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    setAssignPkgId('');
-                    setWholesaleMinor('');
-                    setResellerRetailMinor('');
-                    setSelected(p);
-                  }}
-                >
-                  Manage
-                </Button>
+                <Link href={`/partners/${p.id}`}>
+                  <Button type="button" size="sm" variant="secondary">
+                    Open Profile
+                  </Button>
+                </Link>
               ),
             },
           ]}
         />
       )}
 
-      {selected ? (
-        <div style={{ marginTop: 16 }}>
-          <Card>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
-              <h2 style={{ margin: 0, fontSize: 17 }}>
-                {selected.name} <Badge tone="info">{selected.tier}</Badge>
-              </h2>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {canUpdate ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setReassignParentId(selected.parentPartnerId ?? '');
-                      setReassignReason('');
-                      setReassignOpen(true);
-                    }}
-                  >
-                    Reassign Parent
-                  </Button>
-                ) : null}
-                <Button type="button" size="sm" variant="ghost" onClick={() => setSelected(null)}>
-                  Close
-                </Button>
-              </div>
-            </div>
-            <Tabs
-              activeId={tab}
-              onChange={setTab}
-              items={[
-                { id: 'wallet', label: 'Wallet Statement' },
-                { id: 'rates', label: 'Package Rate Assignments' },
-              ]}
-            />
-            {tab === 'wallet' && walletQuery.isError ? (
-              <ErrorState message="Could not load wallet statement." onRetry={() => void walletQuery.refetch()} />
-            ) : null}
-            {tab === 'wallet' && walletQuery.data ? (
-              <div>
-                <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginBottom: 10 }}>
-                  {walletQuery.data.wallet.phaseNote}
-                </div>
-                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 12, fontSize: 13 }}>
-                  <span>Available: <strong>{walletQuery.data.wallet.currency} {walletQuery.data.wallet.availableBalanceMinor}</strong></span>
-                  <span>Pending (2h): <strong>{walletQuery.data.wallet.pendingBalanceMinor}</strong></span>
-                  <span>Held: <strong>{walletQuery.data.wallet.heldBalanceMinor}</strong></span>
-                  <span>IOU: <strong>{walletQuery.data.wallet.iouBalanceMinor}</strong></span>
-                </div>
-                {walletQuery.data.lines.length === 0 ? (
-                  <EmptyState message="No wallet journal lines yet." />
-                ) : (
-                  <Table
-                    rows={walletQuery.data.lines}
-                    columns={[
-                      { key: 'type', header: 'Type', render: (l) => l.lineType },
-                      { key: 'amt', header: 'Amount (minor)', render: (l) => l.amountMinor },
-                      { key: 'desc', header: 'Description', render: (l) => l.description ?? '—' },
-                    ]}
-                  />
-                )}
-              </div>
-            ) : null}
-
-            {tab === 'rates' ? (
-              assignmentsQuery.isError ? (
-                <ErrorState message="Could not load rate assignments." onRetry={() => void assignmentsQuery.refetch()} />
-              ) : (
-              <div>
-                {assignmentsQuery.data ? (
-                  <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
-                    Grandfathering policy: <strong>{assignmentsQuery.data.grandfatheringPolicy}</strong>
-                  </div>
-                ) : null}
-                <Table
-                  rows={assignmentsQuery.data?.assignments ?? []}
-                  emptyText="No package rates assigned yet."
-                  columns={[
-                    { key: 'pkg', header: 'Package', render: (a) => `${a.packageName} (${a.packageCode})` },
-                    { key: 'ws', header: 'Wholesale (minor)', render: (a) => `${a.currency} ${a.wholesaleMinor}` },
-                    { key: 'ret', header: 'Reseller Retail', render: (a) => a.resellerRetailMinor ?? '—' },
-                    { key: 'eff', header: 'Effective', render: (a) => new Date(a.effectiveFrom).toLocaleDateString() },
-                  ]}
-                />
-                {canAssign ? (
-                  <form onSubmit={(e) => void handleAssign(e)} style={{ marginTop: 14 }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-                      <Select
-                        label="Package"
-                        required
-                        value={assignPkgId}
-                        onChange={(e) => setAssignPkgId(e.target.value)}
-                        options={[
-                          { value: '', label: 'Select package…' },
-                          ...(packagesQuery.data ?? []).map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })),
-                        ]}
-                      />
-                      <Input
-                        label="Wholesale (minor)"
-                        type="number"
-                        required
-                        value={wholesaleMinor}
-                        onChange={(e) => setWholesaleMinor(e.target.value)}
-                      />
-                      <Input
-                        label="Reseller Retail (minor)"
-                        type="number"
-                        value={resellerRetailMinor}
-                        onChange={(e) => setResellerRetailMinor(e.target.value)}
-                      />
-                    </div>
-                    <Button type="submit" size="sm">
-                      Save Rate Assignment
-                    </Button>
-                  </form>
-                ) : null}
-              </div>
-              )
-            ) : null}
-          </Card>
-        </div>
-      ) : null}
-
-      <Modal open={open} title={t.partners.createPartner} onClose={() => setOpen(false)}>
+      <Modal open={open} title={`Create ${tierLabel(tier)}`} onClose={() => setOpen(false)}>
         <form onSubmit={(e) => void handleCreate(e)}>
-          <Input label="Partner Name" required value={name} onChange={(e) => setName(e.target.value)} />
-          <Input label="Code" required placeholder="FR-NORTH" value={code} onChange={(e) => setCode(e.target.value)} />
           <Select
             label="Tier (Model A)"
             value={tier}
-            onChange={(e) => setTier(e.target.value)}
+            onChange={(e) => {
+              setTier(e.target.value as typeof tier);
+              setParentPartnerId('');
+            }}
             options={[
-              { value: 'FRANCHISE', label: 'Franchise' },
-              { value: 'DEALER', label: 'Dealer' },
-              { value: 'SUB_DEALER', label: 'Sub-Dealer' },
+              { value: 'FRANCHISE', label: 'Franchise (top-level under ISP)' },
+              { value: 'DEALER', label: 'Dealer (under a Franchise)' },
+              { value: 'SUB_DEALER', label: 'Sub-Dealer (under a Dealer)' },
             ]}
           />
-          <Select
-            label="Parent Partner"
-            value={parentPartnerId}
-            onChange={(e) => setParentPartnerId(e.target.value)}
-            options={[
-              { value: '', label: '(Top-level under ISP — Franchise only)' },
-              ...partners.map((p) => ({ value: p.id, label: `${p.name} (${p.tier})` })),
-            ]}
-          />
+          {tier !== 'FRANCHISE' ? (
+            <Select
+              label={tier === 'DEALER' ? 'Parent Franchise' : 'Parent Dealer'}
+              required
+              value={parentPartnerId}
+              onChange={(e) => setParentPartnerId(e.target.value)}
+              options={[
+                { value: '', label: `Select ${tier === 'DEALER' ? 'franchise' : 'dealer'}…` },
+                ...parentOptions.map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })),
+              ]}
+            />
+          ) : null}
+          <Input label="Name" required value={name} onChange={(e) => setName(e.target.value)} />
+          <Input label="Code" required placeholder={tier === 'FRANCHISE' ? 'FR-NORTH' : tier === 'DEALER' ? 'DL-01' : 'SD-01'} value={code} onChange={(e) => setCode(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <Input label="Contact Email" type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} />
+            <Input label="Contact Phone" value={contactPhone} onChange={(e) => setContactPhone(e.target.value)} />
+          </div>
+          <Input label="Wallet Currency (3-letter)" maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
               {t.common.cancel}
@@ -378,52 +288,10 @@ function PartnersContent({
           </div>
         </form>
       </Modal>
-
-      <Modal open={reassignOpen} title={`Reassign Parent — ${selected?.name ?? ''}`} onClose={() => setReassignOpen(false)}>
-        <form onSubmit={(e) => void handleReassignParent(e)}>
-          <p style={{ marginTop: 0, fontSize: 12, color: 'var(--isp-muted)' }}>
-            Admin downline migration validates the entire rate chain (<code>downstream ≥ new upstream ≥ base</code>) before committing.
-          </p>
-          <Select
-            label="New Parent Partner"
-            value={reassignParentId}
-            onChange={(e) => setReassignParentId(e.target.value)}
-            options={[
-              { value: '', label: '(Top-level under ISP — Franchise only)' },
-              ...partners
-                .filter((p) => p.id !== selected?.id)
-                .map((p) => ({ value: p.id, label: `${p.name} (${p.tier})` })),
-            ]}
-          />
-          <Input
-            label="Reason (audited)"
-            required
-            value={reassignReason}
-            onChange={(e) => setReassignReason(e.target.value)}
-            placeholder="Territory restructuring"
-          />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setReassignOpen(false)}>
-              {t.common.cancel}
-            </Button>
-            <Button type="submit">Reassign</Button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 }
 
 export default function PartnersPage() {
-  return (
-    <AppShell>
-      {(me) => (
-        <PartnersContent
-          canCreate={me.permissions.includes('partner.partner.create')}
-          canUpdate={me.permissions.includes('partner.partner.update')}
-          canAssign={me.permissions.includes('catalog.price.assign')}
-        />
-      )}
-    </AppShell>
-  );
+  return <AppShell>{(me) => <PartnersContent canCreate={me.permissions.includes('partner.partner.create')} />}</AppShell>;
 }
