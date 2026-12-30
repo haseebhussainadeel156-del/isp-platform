@@ -240,6 +240,8 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   }
 
   const p = profileQuery.data;
+  const children = p.children ?? [];
+  const subscriberCount = p.subscriberCount ?? 0;
   const childTier = p.tier === 'FRANCHISE' ? 'DEALER' : p.tier === 'DEALER' ? 'SUB_DEALER' : null;
   const effectiveCurrency = p.wallet?.currency ?? tenantCurrency;
 
@@ -397,7 +399,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 'ISP Direct (top-level)'
               )}{' '}
               · Branch: <strong>{p.branch ? `${p.branch.name} (${p.branch.code})` : 'All'}</strong> · Downline:{' '}
-              <strong>{p.children.length}</strong> · Subscribers: <strong>{p.subscriberCount}</strong>
+              <strong>{children.length}</strong> · Subscribers: <strong>{subscriberCount}</strong>
             </div>
           </div>
           {canUpdate ? (
@@ -425,8 +427,8 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           onChange={setTab}
           items={[
             { id: 'overview', label: 'Overview & Edit' },
-            { id: 'downline', label: `Downline (${p.children.length})` },
-            { id: 'subscribers', label: `Subscribers (${p.subscriberCount})` },
+            { id: 'downline', label: `Downline (${children.length})` },
+            { id: 'subscribers', label: `Subscribers (${subscriberCount})` },
             { id: 'rates', label: 'Package Rates' },
             { id: 'wallet', label: 'Wallet' },
             { id: 'tax', label: `Tax Config${p.hasTaxOverride ? ' *' : ''}` },
@@ -513,7 +515,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             </div>
           ) : null}
           <Table
-            rows={p.children}
+            rows={children}
             emptyText={p.tier === 'SUB_DEALER' ? 'Sub-Dealers are the lowest tier and have no downline partners.' : 'No downline partners assigned yet.'}
             columns={[
               {
@@ -633,11 +635,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 </div>
               </div>
             </Card>
-            {walletQuery.data.lines.length === 0 ? (
+            {(walletQuery.data.lines ?? []).length === 0 ? (
               <EmptyState message="No wallet journal lines yet." />
             ) : (
               <Table
-                rows={walletQuery.data.lines}
+                rows={walletQuery.data.lines ?? []}
                 columns={[
                   { key: 'time', header: 'Date', render: (l) => new Date(l.createdAt).toLocaleString() },
                   { key: 'type', header: 'Type', render: (l) => <Badge tone="info">{l.lineType}</Badge> },
@@ -673,7 +675,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 <div style={{ fontSize: 13 }}>
                   <div>Registration #: <strong>{taxQuery.data.tenantDefault.registrationNumber || '—'}</strong></div>
                   <div>Compound: <strong>{taxQuery.data.tenantDefault.compound ? 'Yes' : 'No'}</strong></div>
-                  <div>Components: <strong>{taxQuery.data.tenantDefault.components.length}</strong></div>
+                  <div>Components: <strong>{(taxQuery.data.tenantDefault?.components ?? []).length}</strong></div>
                 </div>
               </div>
             ) : (

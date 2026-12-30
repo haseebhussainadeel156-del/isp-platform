@@ -56,9 +56,9 @@ function TreeBranch({ node, depth = 0 }: { node: PartnerTreeNode; depth?: number
         </Badge>
         <Badge tone={node.status === 'ACTIVE' ? 'success' : 'danger'}>{node.status}</Badge>
       </div>
-      {node.children.length > 0 ? (
+      {(node.children ?? []).length > 0 ? (
         <div style={{ marginTop: 4 }}>
-          {node.children.map((c) => (
+          {(node.children ?? []).map((c) => (
             <TreeBranch key={c.id} node={c} depth={depth + 1} />
           ))}
         </div>
