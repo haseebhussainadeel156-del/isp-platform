@@ -37,12 +37,16 @@ interface PackageVersionRow {
   defaultBillingType: 'PREPAID' | 'POSTPAID';
   autoRenewDefault: boolean;
   autoPaymentDefault: boolean;
+  pool: string | null;
+  expirePool: string | null;
   allowSelfActivation: boolean;
   applyToResellers: boolean;
   durationValue: number;
   durationUnit: 'HOUR' | 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
   fixedExpiryEnabled: boolean;
+  fixedExpiryAccountingEnabled: boolean;
   fixedExpiryAccounting: 'DAILY' | 'HOURLY' | null;
+  fixedExpiryTimeEnabled: boolean;
   fixedExpiryTime: string | null;
   addRemainingDays: boolean;
   downloadKbps: number;
@@ -149,18 +153,34 @@ function strOrNull(raw: string): string | null {
   return trimmed ? trimmed : null;
 }
 
-function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpdate: boolean }) {
+function PackagesContent({
+  canCreate,
+  canUpdate,
+  canArchive,
+}: {
+  canCreate: boolean;
+  canUpdate: boolean;
+  canArchive: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const { currency } = useTenantCurrency();
 
+  const [showArchived, setShowArchived] = React.useState(false);
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [metaModalPkg, setMetaModalPkg] = React.useState<PackageRow | null>(null);
+  const [metaName, setMetaName] = React.useState('');
+  const [metaDesc, setMetaDesc] = React.useState('');
+  const [metaServiceType, setMetaServiceType] = React.useState('PPPOE');
+  const [metaVisibility, setMetaVisibility] = React.useState('PUBLIC');
+  const [metaEnabled, setMetaEnabled] = React.useState(true);
   const [editingDraft, setEditingDraft] = React.useState<{
     packageId: string;
     versionId: string;
     versionNumber: number;
   } | null>(null);
   const [selectedPkg, setSelectedPkg] = React.useState<PackageRow | null>(null);
+  const [enabled, setEnabled] = React.useState(true);
 
   // 1. Basic & Policy
   const [name, setName] = React.useState('');
@@ -188,6 +208,8 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
   // 3. Automation & Rollout
   const [autoRenewDefault, setAutoRenewDefault] = React.useState(false);
   const [autoPaymentDefault, setAutoPaymentDefault] = React.useState(true);
+  const [pool, setPool] = React.useState('');
+  const [expirePool, setExpirePool] = React.useState('');
   const [allowSelfActivation, setAllowSelfActivation] = React.useState(false);
   const [applyMode, setApplyMode] = React.useState('NEW_PURCHASES_ONLY');
   const [applyToResellers, setApplyToResellers] = React.useState(false);
@@ -200,7 +222,9 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
   const [fixedExpiryEnabled, setFixedExpiryEnabled] = React.useState(false);
   const [fixedExpiryDay, setFixedExpiryDay] = React.useState('');
   const [fixedExpiryMonth, setFixedExpiryMonth] = React.useState('');
+  const [fixedExpiryAccountingEnabled, setFixedExpiryAccountingEnabled] = React.useState(false);
   const [fixedExpiryAccounting, setFixedExpiryAccounting] = React.useState<'DAILY' | 'HOURLY'>('DAILY');
+  const [fixedExpiryTimeEnabled, setFixedExpiryTimeEnabled] = React.useState(false);
   const [fixedExpiryTime, setFixedExpiryTime] = React.useState('12:00:00');
   const [addRemainingDays, setAddRemainingDays] = React.useState(false);
 
@@ -238,8 +262,9 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
   const [sessionFupUpMbps, setSessionFupUpMbps] = React.useState('1');
 
   const query = useQuery({
-    queryKey: ['packages'],
-    queryFn: async () => (await api.get<{ data: PackageRow[] }>('/packages')).data,
+    queryKey: ['packages', showArchived],
+    queryFn: async () =>
+      (await api.get<{ data: PackageRow[] }>('/packages', showArchived ? { includeArchived: 'true' } : undefined)).data,
   });
 
   const policiesQuery = useQuery({
@@ -282,6 +307,7 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     setInvoiceDescription('');
     setServiceType('PPPOE');
     setVisibility('PUBLIC');
+    setEnabled(true);
     setDefaultBillingType('PREPAID');
     setRadiusPolicyVersionId('');
     setFupRadiusPolicyVersionId('');
@@ -297,6 +323,8 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     setTaxFormula('');
     setAutoRenewDefault(false);
     setAutoPaymentDefault(true);
+    setPool('');
+    setExpirePool('');
     setAllowSelfActivation(false);
     setApplyMode('NEW_PURCHASES_ONLY');
     setApplyToResellers(false);
@@ -307,7 +335,9 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     setFixedExpiryEnabled(false);
     setFixedExpiryDay('');
     setFixedExpiryMonth('');
+    setFixedExpiryAccountingEnabled(false);
     setFixedExpiryAccounting('DAILY');
+    setFixedExpiryTimeEnabled(false);
     setFixedExpiryTime('12:00:00');
     setAddRemainingDays(false);
     setSpeedUnit('MBPS');
@@ -349,6 +379,7 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     setInvoiceDescription(v.invoiceDescription ?? '');
     setServiceType(pkg.serviceType);
     setVisibility(pkg.visibility);
+    setEnabled(pkg.enabled);
     setDefaultBillingType(v.defaultBillingType);
     setRadiusPolicyVersionId(v.radiusPolicyVersionId ?? '');
     setFupRadiusPolicyVersionId(v.fupRadiusPolicyVersionId ?? '');
@@ -380,6 +411,8 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
 
     setAutoRenewDefault(v.autoRenewDefault);
     setAutoPaymentDefault(v.autoPaymentDefault);
+    setPool(v.pool ?? '');
+    setExpirePool(v.expirePool ?? '');
     setAllowSelfActivation(v.allowSelfActivation);
     setApplyMode(v.applyMode);
     setApplyToResellers(v.applyToResellers);
@@ -390,7 +423,9 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     setFixedExpiryEnabled(v.fixedExpiryEnabled);
     setFixedExpiryDay(v.fixedExpiryDay ? String(v.fixedExpiryDay) : '');
     setFixedExpiryMonth(v.fixedExpiryMonth ? String(v.fixedExpiryMonth) : '');
+    setFixedExpiryAccountingEnabled(v.fixedExpiryAccountingEnabled);
     setFixedExpiryAccounting(v.fixedExpiryAccounting ?? 'DAILY');
+    setFixedExpiryTimeEnabled(v.fixedExpiryTimeEnabled);
     setFixedExpiryTime(v.fixedExpiryTime ?? '12:00:00');
     setAddRemainingDays(v.addRemainingDays);
     setSpeedUnit(unit);
@@ -493,10 +528,12 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
       billingCycleType,
       billingCycleDays: billingDays,
       fixedExpiryEnabled,
-      fixedExpiryDay: fixedExpiryEnabled ? numOrNull(fixedExpiryDay) : numOrNull(fixedExpiryDay),
+      fixedExpiryDay: fixedExpiryEnabled ? numOrNull(fixedExpiryDay) : null,
       fixedExpiryMonth: fixedExpiryEnabled ? numOrNull(fixedExpiryMonth) : null,
-      fixedExpiryAccounting: fixedExpiryEnabled ? fixedExpiryAccounting : null,
-      fixedExpiryTime: fixedExpiryEnabled ? strOrNull(fixedExpiryTime) : null,
+      fixedExpiryAccountingEnabled,
+      fixedExpiryAccounting: fixedExpiryAccountingEnabled ? fixedExpiryAccounting : null,
+      fixedExpiryTimeEnabled,
+      fixedExpiryTime: fixedExpiryTimeEnabled ? strOrNull(fixedExpiryTime) : null,
       durationValue: Math.max(1, Number(durationValue) || 1),
       durationUnit,
       graceDays: Math.max(0, Number(graceDays) || 0),
@@ -505,6 +542,8 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
       defaultBillingType,
       autoRenewDefault,
       autoPaymentDefault,
+      pool: strOrNull(pool),
+      expirePool: strOrNull(expirePool),
       allowSelfActivation,
       applyToResellers,
       downloadKbps: downKbps,
@@ -547,10 +586,17 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     try {
       const version = buildVersionPayload();
       if (editingDraft) {
+        await api.patch(`/packages/${editingDraft.packageId}`, {
+          name,
+          description: strOrNull(description),
+          serviceType,
+          visibility,
+          enabled,
+        });
         await api.patch(`/packages/${editingDraft.packageId}/versions/${editingDraft.versionId}`, version);
         const updated = (await api.get<{ data: PackageRow }>(`/packages/${editingDraft.packageId}`)).data;
         setSelectedPkg(updated);
-        toast.push(`Draft v${editingDraft.versionNumber} saved.`, 'success');
+        toast.push(`Package and draft v${editingDraft.versionNumber} saved.`, 'success');
       } else {
         await api.post('/packages', {
           name,
@@ -558,6 +604,7 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
           description: strOrNull(description),
           serviceType,
           visibility,
+          enabled,
           version,
         });
         toast.push('Package created (draft v1).', 'success');
@@ -594,17 +641,93 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     }
   }
 
+  function openEditMeta(pkg: PackageRow) {
+    setMetaModalPkg(pkg);
+    setMetaName(pkg.name);
+    setMetaDesc(pkg.description ?? '');
+    setMetaServiceType(pkg.serviceType);
+    setMetaVisibility(pkg.visibility);
+    setMetaEnabled(pkg.enabled);
+  }
+
+  async function handleSaveMeta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!metaModalPkg) return;
+    try {
+      await api.patch(`/packages/${metaModalPkg.id}`, {
+        name: metaName,
+        description: strOrNull(metaDesc),
+        serviceType: metaServiceType,
+        visibility: metaVisibility,
+        enabled: metaEnabled,
+      });
+      setMetaModalPkg(null);
+      await refresh();
+      if (selectedPkg?.id === metaModalPkg.id) {
+        const updated = (await api.get<{ data: PackageRow }>(`/packages/${metaModalPkg.id}`)).data;
+        setSelectedPkg(updated);
+      }
+      toast.push('Package updated.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  }
+
+  async function handleArchive(pkg: PackageRow) {
+    if (!window.confirm(`Archive "${pkg.name}"? New sales will stop, while existing subscribers and invoices remain intact.`)) {
+      return;
+    }
+    try {
+      await api.post(`/packages/${pkg.id}/archive`);
+      if (selectedPkg?.id === pkg.id) setSelectedPkg(null);
+      await refresh();
+      toast.push(`Package "${pkg.name}" archived.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Archive failed', 'error');
+    }
+  }
+
+  async function handleRestore(pkg: PackageRow) {
+    try {
+      await api.post(`/packages/${pkg.id}/restore`);
+      await refresh();
+      toast.push(`Package "${pkg.name}" restored.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Restore failed', 'error');
+    }
+  }
+
+  async function handleDelete(pkg: PackageRow) {
+    if (!window.confirm(`Permanently delete draft package "${pkg.name}"? This cannot be undone.`)) {
+      return;
+    }
+    try {
+      await api.delete(`/packages/${pkg.id}`);
+      if (selectedPkg?.id === pkg.id) setSelectedPkg(null);
+      await refresh();
+      toast.push(`Package "${pkg.name}" deleted.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Delete failed', 'error');
+    }
+  }
+
   const computedMargin = (Number(standardRetailMinor) || 0) - (Number(baseCostMinor) || 0);
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 12, flexWrap: 'wrap' }}>
         <h1 style={{ margin: 0, fontSize: 22 }}>{t.packages.title}</h1>
-        {canCreate ? (
-          <Button type="button" onClick={openCreateModal}>
-            {t.packages.createPackage}
-          </Button>
-        ) : null}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <label className="isp-toggle-row" style={{ marginBottom: 0 }}>
+            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+            Show archived
+          </label>
+          {canCreate ? (
+            <Button type="button" onClick={openCreateModal}>
+              {t.packages.createPackage}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {query.isError ? (
@@ -621,17 +744,49 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
             { key: 'latest', header: 'Versions', render: (p) => `v${p.latestVersionNumber}` },
             {
               key: 'status',
-              header: 'Published',
+              header: 'Status',
               render: (p) =>
-                p.publishedVersionId ? <Badge tone="success">Published</Badge> : <Badge tone="warning">Draft only</Badge>,
+                p.archivedAt ? (
+                  <Badge tone="danger">Archived</Badge>
+                ) : !p.enabled ? (
+                  <Badge tone="neutral">Disabled</Badge>
+                ) : p.publishedVersionId ? (
+                  <Badge tone="success">Published</Badge>
+                ) : (
+                  <Badge tone="warning">Draft only</Badge>
+                ),
             },
             {
               key: 'actions',
-              header: '',
+              header: 'Actions',
               render: (p) => (
-                <Button type="button" size="sm" variant="secondary" onClick={() => setSelectedPkg(p)}>
-                  Versions
-                </Button>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setSelectedPkg(p)}>
+                    Versions
+                  </Button>
+                  {canUpdate && !p.archivedAt ? (
+                    <Button type="button" size="sm" variant="secondary" onClick={() => openEditMeta(p)}>
+                      Edit
+                    </Button>
+                  ) : null}
+                  {canArchive && !p.archivedAt ? (
+                    <>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => void handleArchive(p)}>
+                        Archive
+                      </Button>
+                      {!p.publishedVersionId ? (
+                        <Button type="button" size="sm" variant="danger" onClick={() => void handleDelete(p)}>
+                          Delete
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {canArchive && p.archivedAt ? (
+                    <Button type="button" size="sm" variant="secondary" onClick={() => void handleRestore(p)}>
+                      Restore
+                    </Button>
+                  ) : null}
+                </div>
               ),
             },
           ]}
@@ -751,12 +906,11 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
                   { value: 'POSTPAID', label: 'Postpaid' },
                 ]}
               />
-              <Input label="Name *" required disabled={Boolean(editingDraft)} value={name} onChange={(e) => setName(e.target.value)} placeholder="5 Mbps" />
+              <Input label="Name *" required value={name} onChange={(e) => setName(e.target.value)} placeholder="5 Mbps" />
               <Input label="Code *" required disabled={Boolean(editingDraft)} value={code} onChange={(e) => setCode(e.target.value)} placeholder="HOME-5M" />
-              <Input label="Description" disabled={Boolean(editingDraft)} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="5 Mbps" />
+              <Input label="Description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="5 Mbps" />
               <Select
                 label="Service Type"
-                disabled={Boolean(editingDraft)}
                 value={serviceType}
                 onChange={(e) => setServiceType(e.target.value)}
                 options={[
@@ -769,7 +923,6 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
               />
               <Select
                 label="Visibility"
-                disabled={Boolean(editingDraft)}
                 value={visibility}
                 onChange={(e) => setVisibility(e.target.value)}
                 options={[
@@ -792,11 +945,11 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
             </div>
             {selectedPolicyInfo ? (
               <div className="isp-info-box" style={{ marginBottom: 0 }}>
-                <strong>From linked Policy (Phase 4 networking):</strong> Pool:{' '}
-                <code>{selectedPolicyInfo.spec.ipv4Pool ?? '—'}</code> · Expire Pool:{' '}
-                <code>{selectedPolicyInfo.spec.expiredFallbackProfile ?? '—'}</code> · Simultaneous Use:{' '}
-                <code>{selectedPolicyInfo.spec.simultaneousSessions ?? '—'}</code> · Time Rules:{' '}
-                <strong>{selectedPolicyInfo.policy.allocationRuleCount ?? 0}</strong>
+                <strong>Linked Policy:</strong> {selectedPolicyInfo.policy.name} · Rate:{' '}
+                <code>
+                  {selectedPolicyInfo.spec.downloadKbps}/{selectedPolicyInfo.spec.uploadKbps} kbps
+                </code>{' '}
+                · Time Allocation Rules: <strong>{selectedPolicyInfo.policy.allocationRuleCount ?? 0}</strong>
               </div>
             ) : null}
           </div>
@@ -882,6 +1035,20 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
                 ]}
               />
             </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 6 }}>
+              <Input
+                label="Pool (future Phase 4 networking)"
+                value={pool}
+                onChange={(e) => setPool(e.target.value)}
+                placeholder="5MB"
+              />
+              <Input
+                label="Expire Pool (future Phase 4 networking)"
+                value={expirePool}
+                onChange={(e) => setExpirePool(e.target.value)}
+                placeholder="Expired"
+              />
+            </div>
           </div>
 
           {/* 4. Duration & Fixed Expiry */}
@@ -915,22 +1082,63 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
             </div>
             <label className="isp-toggle-row">
               <input type="checkbox" checked={fixedExpiryEnabled} onChange={(e) => setFixedExpiryEnabled(e.target.checked)} />
-              Enable Fixed Expiry Day / Accounting / Time
+              Fixed Expiry Day
             </label>
             {fixedExpiryEnabled ? (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
-                <Input label="Expiry Day (1-31)" type="number" min={1} max={31} value={fixedExpiryDay} onChange={(e) => setFixedExpiryDay(e.target.value)} />
-                <Input label="Expiry Month (optional)" type="number" min={1} max={12} value={fixedExpiryMonth} onChange={(e) => setFixedExpiryMonth(e.target.value)} />
-                <Select
-                  label="Expiry Accounting"
-                  value={fixedExpiryAccounting}
-                  onChange={(e) => setFixedExpiryAccounting(e.target.value as 'DAILY' | 'HOURLY')}
-                  options={[
-                    { value: 'DAILY', label: 'Daily' },
-                    { value: 'HOURLY', label: 'Hourly' },
-                  ]}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <Input label="Expiry Day (1-31) *" type="number" min={1} max={31} required value={fixedExpiryDay} onChange={(e) => setFixedExpiryDay(e.target.value)} />
+                <Input label="Expiry Month (optional, 1-12)" type="number" min={1} max={12} value={fixedExpiryMonth} onChange={(e) => setFixedExpiryMonth(e.target.value)} />
+              </div>
+            ) : null}
+
+            <label className="isp-toggle-row">
+              <input
+                type="checkbox"
+                checked={fixedExpiryAccountingEnabled}
+                onChange={(e) => setFixedExpiryAccountingEnabled(e.target.checked)}
+              />
+              Fixed Expiry Accounting
+            </label>
+            {fixedExpiryAccountingEnabled ? (
+              <div style={{ display: 'flex', gap: 18, marginBottom: 10, paddingLeft: 4 }}>
+                <label className="isp-toggle-row" style={{ marginBottom: 0 }}>
+                  <input
+                    type="radio"
+                    name="fixedExpiryAccounting"
+                    checked={fixedExpiryAccounting === 'DAILY'}
+                    onChange={() => setFixedExpiryAccounting('DAILY')}
+                  />
+                  Daily
+                </label>
+                <label className="isp-toggle-row" style={{ marginBottom: 0 }}>
+                  <input
+                    type="radio"
+                    name="fixedExpiryAccounting"
+                    checked={fixedExpiryAccounting === 'HOURLY'}
+                    onChange={() => setFixedExpiryAccounting('HOURLY')}
+                  />
+                  Hourly
+                </label>
+              </div>
+            ) : null}
+
+            <label className="isp-toggle-row">
+              <input
+                type="checkbox"
+                checked={fixedExpiryTimeEnabled}
+                onChange={(e) => setFixedExpiryTimeEnabled(e.target.checked)}
+              />
+              Fixed Expiry Time (can be set without Fixed Expiry Day)
+            </label>
+            {fixedExpiryTimeEnabled ? (
+              <div style={{ maxWidth: 240 }}>
+                <Input
+                  label="Expiry Time (HH:MM:SS) *"
+                  required
+                  value={fixedExpiryTime}
+                  onChange={(e) => setFixedExpiryTime(e.target.value)}
+                  placeholder="12:00:00"
                 />
-                <Input label="Expiry Time (HH:MM:SS)" value={fixedExpiryTime} onChange={(e) => setFixedExpiryTime(e.target.value)} placeholder="12:00:00" />
               </div>
             ) : null}
             <div className="isp-info-box">
@@ -1074,6 +1282,54 @@ function PackagesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
           </div>
         </form>
       </Modal>
+      <Modal
+        open={Boolean(metaModalPkg)}
+        title={`Edit Package — ${metaModalPkg?.name ?? ''}`}
+        onClose={() => setMetaModalPkg(null)}
+      >
+        <form onSubmit={(e) => void handleSaveMeta(e)}>
+          <div className="isp-info-box">
+            This updates package details immediately. To change price, speed, expiry, or quota without affecting
+            existing subscribers, open <strong>Versions</strong> and create a <strong>New Draft Version</strong>.
+          </div>
+          <Input label="Name *" required value={metaName} onChange={(e) => setMetaName(e.target.value)} />
+          <Input label="Description" value={metaDesc} onChange={(e) => setMetaDesc(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <Select
+              label="Service Type"
+              value={metaServiceType}
+              onChange={(e) => setMetaServiceType(e.target.value)}
+              options={[
+                { value: 'PPPOE', label: 'PPPoE' },
+                { value: 'HOTSPOT', label: 'Hotspot' },
+                { value: 'FTTH', label: 'FTTH' },
+                { value: 'STATIC_IP', label: 'Static IP' },
+                { value: 'DHCP', label: 'DHCP' },
+              ]}
+            />
+            <Select
+              label="Visibility"
+              value={metaVisibility}
+              onChange={(e) => setMetaVisibility(e.target.value)}
+              options={[
+                { value: 'PUBLIC', label: 'Public' },
+                { value: 'INTERNAL', label: 'Internal Only' },
+                { value: 'PARTNER_ONLY', label: 'Partner Only' },
+              ]}
+            />
+          </div>
+          <label className="isp-toggle-row">
+            <input type="checkbox" checked={metaEnabled} onChange={(e) => setMetaEnabled(e.target.checked)} />
+            Package Enabled (available for new sales)
+          </label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setMetaModalPkg(null)}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit">{t.common.save}</Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -1085,6 +1341,7 @@ export default function PackagesPage() {
         <PackagesContent
           canCreate={me.permissions.includes('catalog.package.create')}
           canUpdate={me.permissions.includes('catalog.package.update')}
+          canArchive={me.permissions.includes('catalog.package.archive')}
         />
       )}
     </AppShell>

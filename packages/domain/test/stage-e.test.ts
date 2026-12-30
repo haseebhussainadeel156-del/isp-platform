@@ -183,6 +183,22 @@ describe('E3 — vendor-neutral RADIUS policy compiler stub (§16.3)', () => {
     expect(
       preview.wouldSend.some((a) => a.attribute === 'Mikrotik-Group' && a.attrType === 'REPLY' && a.op === ':='),
     ).toBe(true);
+
+    // Explicit Mikrotik-Rate-Limit / Simultaneous-Use in extraAttributes must NOT emit duplicates
+    const dedup = compileRadiusPolicyPreview(
+      {
+        downloadKbps: 4000,
+        uploadKbps: 4000,
+        simultaneousSessions: 1,
+        extraAttributes: [
+          { attribute: 'Mikrotik-Rate-Limit', value: '4M/4M 8M/8M 3M/3M 30/30 8', attrType: 'REPLY', op: ':=' },
+          { attribute: 'Simultaneous-Use', value: '1', attrType: 'CHECK', op: ':=' },
+        ],
+      },
+      'MIKROTIK_STUB',
+    );
+    expect(dedup.wouldSend.filter((a) => a.attribute === 'Mikrotik-Rate-Limit')).toHaveLength(1);
+    expect(dedup.wouldSend.filter((a) => a.attribute === 'Simultaneous-Use')).toHaveLength(1);
   });
 });
 

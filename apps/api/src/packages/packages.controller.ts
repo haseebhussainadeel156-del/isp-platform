@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
@@ -62,6 +62,21 @@ export class PackagesController {
   @ApiOperation({ summary: 'Archive a package (disables new sales; keeps historical versions intact)' })
   archive(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.packages.archive(auth, id);
+  }
+
+  @Post(':id/restore')
+  @HttpCode(200)
+  @RequirePermission('catalog.package.archive')
+  @ApiOperation({ summary: 'Restore an archived package and re-enable it' })
+  restore(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.packages.restore(auth, id);
+  }
+
+  @Delete(':id')
+  @RequirePermission('catalog.package.archive')
+  @ApiOperation({ summary: 'Permanently delete a draft-only unused package (published/used packages must be archived)' })
+  remove(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.packages.remove(auth, id);
   }
 
   @Post(':id/versions')

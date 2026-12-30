@@ -1461,7 +1461,12 @@ export class SubscribersService {
         : svc.currentPeriodEnd ?? new Date();
       const snap = (svc.packageSnapshot ?? {}) as Record<string, unknown>;
       let periodEnd: Date;
-      if (Boolean(snap.addRemainingDays) && input.periodStartIso && svc.currentPeriodEnd && svc.currentPeriodEnd > periodStart) {
+      if (
+        (Boolean(snap.addRemainingDays) || Boolean(snap.fixedExpiryTimeEnabled)) &&
+        input.periodStartIso &&
+        svc.currentPeriodEnd &&
+        svc.currentPeriodEnd > periodStart
+      ) {
         const res = computeRenewalExpiryWithCarryover({
           renewAt: periodStart,
           durationValue: typeof snap.durationValue === 'number' && snap.durationValue >= 1 ? snap.durationValue : input.days,
@@ -1473,13 +1478,17 @@ export class SubscribersService {
             snap.durationUnit === 'YEAR'
               ? (snap.durationUnit as DurationUnit)
               : 'DAY',
-          addRemainingDays: true,
+          addRemainingDays: Boolean(snap.addRemainingDays),
           lastActivatedPackageId: svc.packageId,
           renewingPackageId: svc.packageId,
           previousPeriodEnd: svc.currentPeriodEnd,
-          fixedExpiryTime: typeof snap.fixedExpiryTime === 'string' ? snap.fixedExpiryTime : null,
+          fixedExpiryTime:
+            snap.fixedExpiryTimeEnabled !== false && typeof snap.fixedExpiryTime === 'string'
+              ? snap.fixedExpiryTime
+              : null,
           accountingMode:
-            snap.fixedExpiryAccounting === 'HOURLY' || snap.fixedExpiryAccounting === 'DAILY'
+            snap.fixedExpiryAccountingEnabled !== false &&
+            (snap.fixedExpiryAccounting === 'HOURLY' || snap.fixedExpiryAccounting === 'DAILY')
               ? snap.fixedExpiryAccounting
               : null,
         });

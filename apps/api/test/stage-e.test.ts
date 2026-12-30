@@ -433,13 +433,17 @@ describeDb('Stage E — Catalog Foundation (real PostgreSQL + RLS)', () => {
             defaultBillingType: 'PREPAID',
             autoRenewDefault: false,
             autoPaymentDefault: true,
+            pool: '5MB',
+            expirePool: 'Expired',
             allowSelfActivation: false,
             applyToResellers: true,
             applyMode: 'NEXT_RENEWAL',
             durationValue: 1,
             durationUnit: 'MONTH',
             fixedExpiryEnabled: false,
+            fixedExpiryAccountingEnabled: true,
             fixedExpiryAccounting: 'DAILY',
+            fixedExpiryTimeEnabled: true,
             fixedExpiryTime: '12:00:00',
             addRemainingDays: true,
             downloadKbps: 5000,
@@ -477,10 +481,44 @@ describeDb('Stage E — Catalog Foundation (real PostgreSQL + RLS)', () => {
     ).body.data;
     expect(zPub.invoiceDescription).toBe('Techways 5 Mbps Monthly');
     expect(zPub.autoPaymentDefault).toBe(true);
+    expect(zPub.pool).toBe('5MB');
+    expect(zPub.expirePool).toBe('Expired');
     expect(zPub.addRemainingDays).toBe(true);
     expect(zPub.fupDataEnabled).toBe(true);
     expect(zPub.fupDataDownloadKbps).toBe(1000);
     expect(zPub.snapshot.fixedExpiryTime).toBe('12:00:00');
+    expect(zPub.snapshot.fixedExpiryTimeEnabled).toBe(true);
+    expect(zPub.snapshot.fixedExpiryEnabled).toBe(false);
     expect(zPub.snapshot.applyToResellers).toBe(true);
+
+    // Edit metadata works on published package
+    const edited = (
+      await request(server)
+        .patch(`/v1/packages/${zalproPkg.id}`)
+        .set('Cookie', ownerCookie)
+        .send({ name: 'Zalpro 5 Mbps Plus', enabled: false })
+        .expect(200)
+    ).body.data;
+    expect(edited.name).toBe('Zalpro 5 Mbps Plus');
+    expect(edited.enabled).toBe(false);
+
+    // Deleting a published package MUST be blocked; archive/restore allowed
+    await request(server).delete(`/v1/packages/${zalproPkg.id}`).set('Cookie', ownerCookie).expect(409);
+    await request(server).post(`/v1/packages/${zalproPkg.id}/archive`).set('Cookie', ownerCookie).expect(200);
+    await request(server).post(`/v1/packages/${zalproPkg.id}/restore`).set('Cookie', ownerCookie).expect(200);
+
+    // Deleting an unused draft-only package succeeds
+    const draftOnly = (
+      await request(server)
+        .post('/v1/packages')
+        .set('Cookie', ownerCookie)
+        .send({
+          name: 'Temp Draft',
+          code: `TMP-${runId}`,
+          version: { downloadKbps: 1000, uploadKbps: 1000, standardRetailMinor: 100 },
+        })
+        .expect(201)
+    ).body.data;
+    await request(server).delete(`/v1/packages/${draftOnly.id}`).set('Cookie', ownerCookie).expect(200);
   });
 });

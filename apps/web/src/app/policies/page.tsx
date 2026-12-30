@@ -18,7 +18,7 @@ interface DictionaryEntry {
   hint: string;
 }
 
-interface ExtraAttributeRow {
+interface AttributeRow {
   listChoice: string;
   attribute: string;
   op: RadiusAttrOp;
@@ -30,27 +30,7 @@ interface ExtraAttributeRow {
 interface RadiusSpecPayload {
   downloadKbps: number;
   uploadKbps: number;
-  burstDownloadKbps?: number | null;
-  burstUploadKbps?: number | null;
-  burstThresholdDownloadKbps?: number | null;
-  burstThresholdUploadKbps?: number | null;
-  burstTimeSeconds?: number | null;
-  burstTimeUploadSeconds?: number | null;
-  burstTimeDownloadSeconds?: number | null;
-  priority?: number | null;
-  addressList?: string | null;
-  ipv4Pool?: string | null;
-  staticIpv4?: string | null;
-  ipv6PrefixPool?: string | null;
-  delegatedIpv6PrefixPool?: string | null;
-  vlanId?: number | null;
-  sessionTimeoutSeconds?: number | null;
-  idleTimeoutSeconds?: number | null;
   simultaneousSessions?: number | null;
-  allowedService?: string | null;
-  quotaProfile?: string | null;
-  expiredFallbackProfile?: string | null;
-  disabledFallbackProfile?: string | null;
   extraAttributes?: Array<{
     attribute: string;
     value: string;
@@ -58,6 +38,7 @@ interface RadiusSpecPayload {
     attrType?: RadiusAttrType;
     op?: RadiusAttrOp;
   }>;
+  [key: string]: unknown;
 }
 
 interface PolicyVersionRow {
@@ -110,21 +91,72 @@ interface PolicyRow {
 const DEFAULT_OPS: RadiusAttrOp[] = [':=', '=', '+=', '==', '!=', '>=', '<=', '=~'];
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-function emptyAttrRow(): ExtraAttributeRow {
+function starterAttributeRows(): AttributeRow[] {
+  return [
+    {
+      listChoice: 'Mikrotik-Rate-Limit',
+      attribute: 'Mikrotik-Rate-Limit',
+      op: ':=',
+      attrType: 'REPLY',
+      value: '4M/4M 8M/8M 3M/3M 30/30 8',
+      vendor: 'MikroTik',
+    },
+    {
+      listChoice: 'Simultaneous-Use',
+      attribute: 'Simultaneous-Use',
+      op: ':=',
+      attrType: 'CHECK',
+      value: '1',
+      vendor: 'FreeRADIUS',
+    },
+  ];
+}
+
+function emptyAttrRow(): AttributeRow {
   return {
     listChoice: 'Mikrotik-Rate-Limit',
     attribute: 'Mikrotik-Rate-Limit',
     op: ':=',
     attrType: 'REPLY',
     value: '',
+    vendor: 'MikroTik',
   };
 }
 
-function numOrNull(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
+function parseRateTokenToKbps(token: string): number | null {
+  const m = /^(\d+(?:\.\d+)?)([kKmMgG]?)$/.exec(token.trim());
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const unit = m[2].toLowerCase();
+  if (unit === 'g') return Math.round(num * 1_000_000);
+  if (unit === 'm') return Math.round(num * 1000);
+  if (unit === 'k') return Math.round(num);
+  // Bare integer in MikroTik rate limit is bps; convert safely to kbps.
+  return Math.max(64, Math.round(num / 1000));
+}
+
+function deriveBaseRatesFromAttributes(rows: AttributeRow[], fallbackSpec?: RadiusSpecPayload): {
+  downloadKbps: number;
+  uploadKbps: number;
+} {
+  const rateRow = rows.find((r) => r.attribute.trim() === 'Mikrotik-Rate-Limit' && r.value.trim());
+  if (rateRow) {
+    const firstToken = rateRow.value.trim().split(/\s+/)[0] ?? '';
+    const [rxRaw, txRaw] = firstToken.split('/');
+    const up = rxRaw ? parseRateTokenToKbps(rxRaw) : null;
+    const down = txRaw ? parseRateTokenToKbps(txRaw) : null;
+    if (up && down) {
+      return {
+        uploadKbps: Math.max(64, up),
+        downloadKbps: Math.max(64, down),
+      };
+    }
+  }
+  return {
+    downloadKbps: fallbackSpec?.downloadKbps ?? 1000,
+    uploadKbps: fallbackSpec?.uploadKbps ?? 1000,
+  };
 }
 
 function strOrNull(raw: string): string | null {
@@ -136,40 +168,23 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
   const qc = useQueryClient();
   const toast = useToast();
   const [modalOpen, setModalOpen] = React.useState(false);
-  const [editingDraft, setEditingDraft] = React.useState<{ policyId: string; versionId: string; versionNumber: number } | null>(null);
+  const [editingDraft, setEditingDraft] = React.useState<{
+    policyId: string;
+    versionId: string;
+    versionNumber: number;
+    baseSpec: RadiusSpecPayload;
+  } | null>(null);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [detailTab, setDetailTab] = React.useState('versions');
 
-  // Policy create/edit fields
+  // Zalpro Edit Policy fields: Group Name + Code + repeatable Attributes (+ Add More)
   const [name, setName] = React.useState('');
   const [code, setCode] = React.useState('');
-  const [description, setDescription] = React.useState('');
-  const [changeNotes, setChangeNotes] = React.useState('');
-  const [downKbps, setDownKbps] = React.useState('5000');
-  const [upKbps, setUpKbps] = React.useState('5000');
-  const [burstDownKbps, setBurstDownKbps] = React.useState('');
-  const [burstUpKbps, setBurstUpKbps] = React.useState('');
-  const [burstThreshDown, setBurstThreshDown] = React.useState('');
-  const [burstThreshUp, setBurstThreshUp] = React.useState('');
-  const [burstTimeUp, setBurstTimeUp] = React.useState('');
-  const [burstTimeDown, setBurstTimeDown] = React.useState('');
-  const [priority, setPriority] = React.useState('8');
-  const [ipv4Pool, setIpv4Pool] = React.useState('');
-  const [staticIpv4, setStaticIpv4] = React.useState('');
-  const [ipv6PrefixPool, setIpv6PrefixPool] = React.useState('');
-  const [addressList, setAddressList] = React.useState('');
-  const [vlanId, setVlanId] = React.useState('');
-  const [simultaneousSessions, setSimultaneousSessions] = React.useState('1');
-  const [sessionTimeout, setSessionTimeout] = React.useState('');
-  const [idleTimeout, setIdleTimeout] = React.useState('');
-  const [quotaProfile, setQuotaProfile] = React.useState('');
-  const [expiredFallback, setExpiredFallback] = React.useState('');
-  const [disabledFallback, setDisabledFallback] = React.useState('');
-  const [extraRows, setExtraRows] = React.useState<ExtraAttributeRow[]>([]);
+  const [attrRows, setAttrRows] = React.useState<AttributeRow[]>(starterAttributeRows());
 
   const [previewResult, setPreviewResult] = React.useState<PolicyVersionRow['previewSnapshot']>(null);
 
-  // Allocation rule form
+  // Time/Day allocation rules tab (existing E4 engine)
   const [ruleName, setRuleName] = React.useState('');
   const [ruleDays, setRuleDays] = React.useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
   const [ruleStart, setRuleStart] = React.useState('0');
@@ -207,97 +222,64 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
     await qc.invalidateQueries({ queryKey: ['policies'] });
   }
 
-  function resetForm() {
+  function openCreateModal() {
     setEditingDraft(null);
     setName('');
     setCode('');
-    setDescription('');
-    setChangeNotes('');
-    setDownKbps('5000');
-    setUpKbps('5000');
-    setBurstDownKbps('');
-    setBurstUpKbps('');
-    setBurstThreshDown('');
-    setBurstThreshUp('');
-    setBurstTimeUp('');
-    setBurstTimeDown('');
-    setPriority('8');
-    setIpv4Pool('');
-    setStaticIpv4('');
-    setIpv6PrefixPool('');
-    setAddressList('');
-    setVlanId('');
-    setSimultaneousSessions('1');
-    setSessionTimeout('');
-    setIdleTimeout('');
-    setQuotaProfile('');
-    setExpiredFallback('');
-    setDisabledFallback('');
-    setExtraRows([]);
-  }
-
-  function openCreateModal() {
-    resetForm();
+    setAttrRows(starterAttributeRows());
     setModalOpen(true);
   }
 
   function openEditDraftModal(policy: PolicyRow, ver: PolicyVersionRow) {
     const s = ver.spec;
-    setEditingDraft({ policyId: policy.id, versionId: ver.id, versionNumber: ver.versionNumber });
+    setEditingDraft({ policyId: policy.id, versionId: ver.id, versionNumber: ver.versionNumber, baseSpec: s });
     setName(policy.name);
     setCode(policy.code);
-    setDescription(policy.description ?? '');
-    setChangeNotes(ver.changeNotes ?? '');
-    setDownKbps(String(s.downloadKbps));
-    setUpKbps(String(s.uploadKbps));
-    setBurstDownKbps(s.burstDownloadKbps ? String(s.burstDownloadKbps) : '');
-    setBurstUpKbps(s.burstUploadKbps ? String(s.burstUploadKbps) : '');
-    setBurstThreshDown(s.burstThresholdDownloadKbps ? String(s.burstThresholdDownloadKbps) : '');
-    setBurstThreshUp(s.burstThresholdUploadKbps ? String(s.burstThresholdUploadKbps) : '');
-    setBurstTimeUp(
-      s.burstTimeUploadSeconds
-        ? String(s.burstTimeUploadSeconds)
-        : s.burstTimeSeconds
-          ? String(s.burstTimeSeconds)
-          : '',
-    );
-    setBurstTimeDown(
-      s.burstTimeDownloadSeconds
-        ? String(s.burstTimeDownloadSeconds)
-        : s.burstTimeSeconds
-          ? String(s.burstTimeSeconds)
-          : '',
-    );
-    setPriority(s.priority ? String(s.priority) : '8');
-    setIpv4Pool(s.ipv4Pool ?? '');
-    setStaticIpv4(s.staticIpv4 ?? '');
-    setIpv6PrefixPool(s.ipv6PrefixPool ?? '');
-    setAddressList(s.addressList ?? '');
-    setVlanId(s.vlanId ? String(s.vlanId) : '');
-    setSimultaneousSessions(s.simultaneousSessions ? String(s.simultaneousSessions) : '');
-    setSessionTimeout(s.sessionTimeoutSeconds ? String(s.sessionTimeoutSeconds) : '');
-    setIdleTimeout(s.idleTimeoutSeconds ? String(s.idleTimeoutSeconds) : '');
-    setQuotaProfile(s.quotaProfile ?? '');
-    setExpiredFallback(s.expiredFallbackProfile ?? '');
-    setDisabledFallback(s.disabledFallbackProfile ?? '');
-    setExtraRows(
-      (s.extraAttributes ?? []).map((attr) => {
-        const known = dictionary.some((d) => d.attribute === attr.attribute);
-        return {
-          listChoice: known ? attr.attribute : '__CUSTOM__',
-          attribute: attr.attribute,
-          op: attr.op ?? ':=',
-          attrType: attr.attrType ?? 'REPLY',
-          value: attr.value,
-          vendor: attr.vendor,
-        };
-      }),
-    );
+
+    const existingExtras = (s.extraAttributes ?? []).map((attr) => {
+      const known = dictionary.some((d) => d.attribute === attr.attribute);
+      return {
+        listChoice: known ? attr.attribute : '__CUSTOM__',
+        attribute: attr.attribute,
+        op: attr.op ?? ':=',
+        attrType: attr.attrType ?? 'REPLY',
+        value: attr.value,
+        vendor: attr.vendor,
+      };
+    });
+
+    if (existingExtras.length > 0) {
+      setAttrRows(existingExtras);
+    } else {
+      const rx = s.uploadKbps >= 1000 && s.uploadKbps % 1000 === 0 ? `${s.uploadKbps / 1000}M` : `${s.uploadKbps}k`;
+      const tx = s.downloadKbps >= 1000 && s.downloadKbps % 1000 === 0 ? `${s.downloadKbps / 1000}M` : `${s.downloadKbps}k`;
+      const synthesized: AttributeRow[] = [
+        {
+          listChoice: 'Mikrotik-Rate-Limit',
+          attribute: 'Mikrotik-Rate-Limit',
+          op: ':=',
+          attrType: 'REPLY',
+          value: `${rx}/${tx}`,
+          vendor: 'MikroTik',
+        },
+      ];
+      if (s.simultaneousSessions) {
+        synthesized.push({
+          listChoice: 'Simultaneous-Use',
+          attribute: 'Simultaneous-Use',
+          op: ':=',
+          attrType: 'CHECK',
+          value: String(s.simultaneousSessions),
+          vendor: 'FreeRADIUS',
+        });
+      }
+      setAttrRows(synthesized);
+    }
     setModalOpen(true);
   }
 
   function buildSpecPayload(): RadiusSpecPayload {
-    const extraAttributes = extraRows
+    const cleanedRows = attrRows
       .filter((r) => r.attribute.trim() && r.value.trim())
       .map((r) => ({
         attribute: r.attribute.trim(),
@@ -306,56 +288,53 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
         attrType: r.attrType,
         ...(r.vendor ? { vendor: r.vendor } : {}),
       }));
+    const rates = deriveBaseRatesFromAttributes(attrRows, editingDraft?.baseSpec);
+    const simRow = cleanedRows.find((r) => r.attribute === 'Simultaneous-Use');
+    const parsedSim = simRow ? Number(simRow.value) : NaN;
     return {
-      downloadKbps: Number(downKbps),
-      uploadKbps: Number(upKbps),
-      burstDownloadKbps: numOrNull(burstDownKbps),
-      burstUploadKbps: numOrNull(burstUpKbps),
-      burstThresholdDownloadKbps: numOrNull(burstThreshDown),
-      burstThresholdUploadKbps: numOrNull(burstThreshUp),
-      burstTimeUploadSeconds: numOrNull(burstTimeUp),
-      burstTimeDownloadSeconds: numOrNull(burstTimeDown),
-      priority: numOrNull(priority),
-      ipv4Pool: strOrNull(ipv4Pool),
-      staticIpv4: strOrNull(staticIpv4),
-      ipv6PrefixPool: strOrNull(ipv6PrefixPool),
-      addressList: strOrNull(addressList),
-      vlanId: numOrNull(vlanId),
-      simultaneousSessions: numOrNull(simultaneousSessions),
-      sessionTimeoutSeconds: numOrNull(sessionTimeout),
-      idleTimeoutSeconds: numOrNull(idleTimeout),
-      quotaProfile: strOrNull(quotaProfile),
-      expiredFallbackProfile: strOrNull(expiredFallback),
-      disabledFallbackProfile: strOrNull(disabledFallback),
-      extraAttributes,
+      downloadKbps: rates.downloadKbps,
+      uploadKbps: rates.uploadKbps,
+      simultaneousSessions:
+        Number.isInteger(parsedSim) && parsedSim >= 1 && parsedSim <= 100 ? parsedSim : null,
+      extraAttributes: cleanedRows,
     };
   }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const cleaned = attrRows.filter((r) => r.attribute.trim() && r.value.trim());
+    if (cleaned.length === 0) {
+      toast.push('Add at least one attribute with a name and value.', 'error');
+      return;
+    }
     try {
       const spec = buildSpecPayload();
       if (editingDraft) {
         await api.patch(`/policies/${editingDraft.policyId}/versions/${editingDraft.versionId}`, {
           spec,
-          changeNotes: strOrNull(changeNotes),
+          changeNotes: 'Updated policy attributes',
         });
-        toast.push(`Draft v${editingDraft.versionNumber} updated. Run Preview again before publishing.`, 'success');
+        toast.push(`Draft v${editingDraft.versionNumber} updated. Run Preview before publishing.`, 'success');
       } else {
+        const autoCode =
+          strOrNull(code) ??
+          name
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 32);
         const created = (
           await api.post<{ data: PolicyRow }>('/policies', {
-            name,
-            code,
-            description: strOrNull(description),
+            name: name.trim(),
+            code: autoCode || 'POL-NEW',
             spec,
-            changeNotes: strOrNull(changeNotes),
           })
         ).data;
         setSelectedId(created.id);
         toast.push('Policy created (draft v1). Run Preview before publishing.', 'success');
       }
       setModalOpen(false);
-      resetForm();
       await refresh();
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Save failed', 'error');
@@ -450,17 +429,17 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
     }
   }
 
-  function updateExtraRow(idx: number, patch: Partial<ExtraAttributeRow>) {
-    setExtraRows((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
+  function updateAttrRow(idx: number, patch: Partial<AttributeRow>) {
+    setAttrRows((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
   }
 
   function onSelectDictAttr(idx: number, choice: string) {
     if (choice === '__CUSTOM__') {
-      updateExtraRow(idx, { listChoice: '__CUSTOM__', vendor: undefined });
+      updateAttrRow(idx, { listChoice: '__CUSTOM__', vendor: undefined });
       return;
     }
     const entry = dictionary.find((d) => d.attribute === choice);
-    updateExtraRow(idx, {
+    updateAttrRow(idx, {
       listChoice: choice,
       attribute: choice,
       attrType: entry?.defaultAttrType ?? 'REPLY',
@@ -492,7 +471,11 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
           columns={[
             { key: 'name', header: 'Group Name', render: (p) => <strong>{p.name}</strong> },
             { key: 'code', header: 'Code', render: (p) => p.code },
-            { key: 'rules', header: 'Time Rules', render: (p) => p.allocationRuleCount ?? 0 },
+            {
+              key: 'attrs',
+              header: 'Attributes',
+              render: (p) => p.versions[0]?.spec.extraAttributes?.length ?? 0,
+            },
             { key: 'ver', header: 'Latest', render: (p) => `v${p.latestVersionNumber}` },
             {
               key: 'pub',
@@ -563,16 +546,15 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
                         </Badge>
                       ),
                     },
-                    { key: 'r', header: 'Rate', render: (v) => `${v.spec.downloadKbps}/${v.spec.uploadKbps} kbps` },
                     {
-                      key: 'pool',
-                      header: 'Pool / Expire',
-                      render: (v) => `${v.spec.ipv4Pool ?? '—'} / ${v.spec.expiredFallbackProfile ?? '—'}`,
-                    },
-                    {
-                      key: 'extra',
+                      key: 'attrs',
                       header: 'Attributes',
-                      render: (v) => (v.spec.extraAttributes?.length ?? 0),
+                      render: (v) =>
+                        (v.spec.extraAttributes ?? []).length > 0
+                          ? (v.spec.extraAttributes ?? [])
+                              .map((a) => `${a.attribute} ${a.op ?? ':='} ${a.value}`)
+                              .join(' · ')
+                          : `${v.spec.downloadKbps}/${v.spec.uploadKbps} kbps`,
                     },
                     {
                       key: 'p',
@@ -615,7 +597,7 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
                 {previewResult ? (
                   <div style={{ marginTop: 14 }}>
                     <h3 style={{ fontSize: 14, margin: '0 0 8px' }}>
-                      Compile Preview ({previewResult.targetVendor}) — Future Phase 4 Check / Reply Output
+                      Compile Preview ({previewResult.targetVendor})
                     </h3>
                     {(previewResult.warnings ?? []).map((w, idx) => (
                       <div key={idx} style={{ fontSize: 12, color: 'var(--isp-warning)', marginBottom: 4 }}>
@@ -747,163 +729,105 @@ function PoliciesContent({ canManage, canPublish }: { canManage: boolean; canPub
       <Modal
         open={modalOpen}
         wide
-        title={editingDraft ? `Edit Policy Draft v${editingDraft.versionNumber} — ${name}` : t.policies.createPolicy}
+        title={editingDraft ? `Edit Policy — ${name} (v${editingDraft.versionNumber})` : 'Add Policy'}
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={(e) => void handleSave(e)}>
-          <div className="isp-form-section">
-            <h3 className="isp-form-section-title">1. Group Identity</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <Input
-                label="Group Name *"
-                required
-                disabled={Boolean(editingDraft)}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="4M"
-              />
+          <div style={{ display: 'grid', gridTemplateColumns: editingDraft ? '1fr' : '1fr 1fr', gap: 10 }}>
+            <Input
+              label="Group Name *"
+              required
+              disabled={Boolean(editingDraft)}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="4M"
+            />
+            {!editingDraft ? (
               <Input
                 label="Code *"
                 required
-                disabled={Boolean(editingDraft)}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                placeholder="POL-4M"
+                placeholder="4M"
+                helperText="Short unique ID (letters, digits, - or _)"
               />
-            </div>
-            {!editingDraft ? (
-              <Input label="Description" value={description} onChange={(e) => setDescription(e.target.value)} />
             ) : null}
-            <Input
-              label="Change Notes"
-              value={changeNotes}
-              onChange={(e) => setChangeNotes(e.target.value)}
-              placeholder="Initial 4M profile"
-            />
           </div>
 
-          <div className="isp-form-section">
-            <h3 className="isp-form-section-title">2. Speed, Burst &amp; Priority</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-              <Input label="Download (kbps) *" type="number" required value={downKbps} onChange={(e) => setDownKbps(e.target.value)} />
-              <Input label="Upload (kbps) *" type="number" required value={upKbps} onChange={(e) => setUpKbps(e.target.value)} />
-              <Input label="Queue Priority (1-8)" type="number" min={1} max={8} value={priority} onChange={(e) => setPriority(e.target.value)} />
-              <Input label="Burst Download (kbps)" type="number" value={burstDownKbps} onChange={(e) => setBurstDownKbps(e.target.value)} />
-              <Input label="Burst Upload (kbps)" type="number" value={burstUpKbps} onChange={(e) => setBurstUpKbps(e.target.value)} />
-              <Input label="Burst Threshold Down (kbps)" type="number" value={burstThreshDown} onChange={(e) => setBurstThreshDown(e.target.value)} />
-              <Input label="Burst Threshold Up (kbps)" type="number" value={burstThreshUp} onChange={(e) => setBurstThreshUp(e.target.value)} />
-              <Input label="Burst Time Up (sec)" type="number" value={burstTimeUp} onChange={(e) => setBurstTimeUp(e.target.value)} placeholder="30" />
-              <Input label="Burst Time Down (sec)" type="number" value={burstTimeDown} onChange={(e) => setBurstTimeDown(e.target.value)} placeholder="30" />
-            </div>
-          </div>
-
-          <div className="isp-form-section">
-            <h3 className="isp-form-section-title">
-              3. Pools, Fallback &amp; Session Limits (Future Phase 4 Enforcement)
-            </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-              <Input label="IPv4 Pool" value={ipv4Pool} onChange={(e) => setIpv4Pool(e.target.value)} placeholder="5MB" />
-              <Input label="Expire Fallback Profile / Pool" value={expiredFallback} onChange={(e) => setExpiredFallback(e.target.value)} placeholder="Expired" />
-              <Input label="Disabled Fallback Profile" value={disabledFallback} onChange={(e) => setDisabledFallback(e.target.value)} placeholder="Disabled" />
-              <Input label="Simultaneous Sessions" type="number" min={1} max={100} value={simultaneousSessions} onChange={(e) => setSimultaneousSessions(e.target.value)} />
-              <Input label="Address List" value={addressList} onChange={(e) => setAddressList(e.target.value)} />
-              <Input label="Static IPv4" value={staticIpv4} onChange={(e) => setStaticIpv4(e.target.value)} />
-              <Input label="IPv6 Prefix Pool" value={ipv6PrefixPool} onChange={(e) => setIpv6PrefixPool(e.target.value)} />
-              <Input label="VLAN ID (1-4094)" type="number" min={1} max={4094} value={vlanId} onChange={(e) => setVlanId(e.target.value)} />
-              <Input label="Quota Profile Tag" value={quotaProfile} onChange={(e) => setQuotaProfile(e.target.value)} />
-              <Input label="Session Timeout (sec)" type="number" value={sessionTimeout} onChange={(e) => setSessionTimeout(e.target.value)} />
-              <Input label="Idle Timeout (sec)" type="number" value={idleTimeout} onChange={(e) => setIdleTimeout(e.target.value)} />
-            </div>
-          </div>
-
-          <div className="isp-form-section">
-            <h3 className="isp-form-section-title">
-              <span>4. Additional RADIUS Attributes (Check / Reply)</span>
-              <Button type="button" size="sm" variant="secondary" onClick={() => setExtraRows((prev) => [...prev, emptyAttrRow()])}>
+          {attrRows.map((row, idx) => (
+            <div key={idx} className="isp-form-section">
+              <div className="isp-form-section-title">
+                <span style={{ textDecoration: 'underline' }}>Attribute {idx + 1}</span>
+                {attrRows.length > 1 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setAttrRows((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    Remove
+                  </Button>
+                ) : null}
+              </div>
+              <Select
+                label={`Attribute List ${idx + 1} *`}
+                value={row.listChoice}
+                onChange={(e) => onSelectDictAttr(idx, e.target.value)}
+                options={[
+                  ...dictionary.map((d) => ({ value: d.attribute, label: `${d.attribute} (${d.vendor})` })),
+                  { value: '__CUSTOM__', label: 'Custom attribute…' },
+                ]}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <Select
+                  label={`Attribute OP ${idx + 1} *`}
+                  value={row.op}
+                  onChange={(e) => updateAttrRow(idx, { op: e.target.value as RadiusAttrOp })}
+                  options={operators.map((op) => ({ value: op, label: op }))}
+                />
+                <Select
+                  label={`Attribute Type ${idx + 1} *`}
+                  value={row.attrType}
+                  onChange={(e) => updateAttrRow(idx, { attrType: e.target.value as RadiusAttrType })}
+                  options={[
+                    { value: 'REPLY', label: 'Reply' },
+                    { value: 'CHECK', label: 'Check' },
+                  ]}
+                />
+              </div>
+              <Input
+                label={`Attribute Name ${idx + 1} *`}
+                required
+                value={row.attribute}
+                onChange={(e) => updateAttrRow(idx, { attribute: e.target.value })}
+              />
+              <div className="isp-field" style={{ marginBottom: 8 }}>
+                <label className="isp-label">Attribute Value {idx + 1} *</label>
+                <textarea
+                  className="isp-textarea"
+                  rows={2}
+                  required
+                  value={row.value}
+                  onChange={(e) => updateAttrRow(idx, { value: e.target.value })}
+                  placeholder="4M/4M 8M/8M 3M/3M 30/30 8"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setAttrRows((prev) => [...prev, emptyAttrRow()])}
+              >
                 + Add More
               </Button>
-            </h3>
-            {extraRows.length === 0 ? (
-              <p className="isp-field-help" style={{ margin: 0 }}>
-                No extra attributes added. Click <strong>+ Add More</strong> to add custom Check or Reply attributes
-                (for example <code>Mikrotik-Rate-Limit</code> or <code>Simultaneous-Use</code>).
-              </p>
-            ) : (
-              extraRows.map((row, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    border: '1px solid var(--isp-border)',
-                    borderRadius: 8,
-                    padding: 12,
-                    marginBottom: 10,
-                    background: 'var(--isp-surface)',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                    <strong style={{ fontSize: 12 }}>Attribute {idx + 1}</strong>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setExtraRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
-                    <Select
-                      label="Attribute List *"
-                      value={row.listChoice}
-                      onChange={(e) => onSelectDictAttr(idx, e.target.value)}
-                      options={[
-                        ...dictionary.map((d) => ({ value: d.attribute, label: `${d.attribute} (${d.vendor})` })),
-                        { value: '__CUSTOM__', label: 'Custom attribute…' },
-                      ]}
-                    />
-                    <Select
-                      label="Attribute OP *"
-                      value={row.op}
-                      onChange={(e) => updateExtraRow(idx, { op: e.target.value as RadiusAttrOp })}
-                      options={operators.map((op) => ({ value: op, label: op }))}
-                    />
-                    <Select
-                      label="Attribute Type *"
-                      value={row.attrType}
-                      onChange={(e) => updateExtraRow(idx, { attrType: e.target.value as RadiusAttrType })}
-                      options={[
-                        { value: 'REPLY', label: 'Reply (radgroupreply)' },
-                        { value: 'CHECK', label: 'Check (radgroupcheck)' },
-                      ]}
-                    />
-                    <Input
-                      label="Attribute Name *"
-                      required
-                      value={row.attribute}
-                      onChange={(e) => updateExtraRow(idx, { attribute: e.target.value })}
-                    />
-                  </div>
-                  <div className="isp-field" style={{ marginBottom: 0 }}>
-                    <label className="isp-label">Attribute Value *</label>
-                    <textarea
-                      className="isp-textarea"
-                      rows={2}
-                      required
-                      value={row.value}
-                      onChange={(e) => updateExtraRow(idx, { value: e.target.value })}
-                      placeholder="e.g. 4M/4M 8M/8M 3M/3M 30/30 8 or 1"
-                    />
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+            </div>
+          ))}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
               {t.common.cancel}
             </Button>
-            <Button type="submit">{editingDraft ? 'Save Draft' : t.common.create}</Button>
+            <Button type="submit">{editingDraft ? 'Save Draft' : 'Submit'}</Button>
           </div>
         </form>
       </Modal>

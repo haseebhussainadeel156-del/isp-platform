@@ -36,12 +36,16 @@ export const packageVersionInputSchema = z.object({
   defaultBillingType: z.enum(['PREPAID', 'POSTPAID']).default('PREPAID'),
   autoRenewDefault: z.boolean().default(false),
   autoPaymentDefault: z.boolean().default(false),
+  pool: z.string().trim().max(80).nullable().optional(),
+  expirePool: z.string().trim().max(80).nullable().optional(),
   allowSelfActivation: z.boolean().default(false),
   applyToResellers: z.boolean().default(false),
   durationValue: z.number().int().min(1).max(3650).default(1),
   durationUnit: z.enum(['HOUR', 'DAY', 'WEEK', 'MONTH', 'YEAR']).default('MONTH'),
   fixedExpiryEnabled: z.boolean().default(false),
+  fixedExpiryAccountingEnabled: z.boolean().default(false),
   fixedExpiryAccounting: z.enum(['DAILY', 'HOURLY']).nullable().optional(),
+  fixedExpiryTimeEnabled: z.boolean().default(false),
   fixedExpiryTime: z
     .string()
     .trim()
@@ -135,12 +139,16 @@ type PackageVersionRow = {
   defaultBillingType: string;
   autoRenewDefault: boolean;
   autoPaymentDefault: boolean;
+  pool: string | null;
+  expirePool: string | null;
   allowSelfActivation: boolean;
   applyToResellers: boolean;
   durationValue: number;
   durationUnit: string;
   fixedExpiryEnabled: boolean;
+  fixedExpiryAccountingEnabled: boolean;
   fixedExpiryAccounting: string | null;
+  fixedExpiryTimeEnabled: boolean;
   fixedExpiryTime: string | null;
   addRemainingDays: boolean;
   downloadKbps: number;
@@ -205,12 +213,16 @@ function serializeVersion(v: PackageVersionRow) {
     defaultBillingType: v.defaultBillingType,
     autoRenewDefault: v.autoRenewDefault,
     autoPaymentDefault: v.autoPaymentDefault,
+    pool: v.pool,
+    expirePool: v.expirePool,
     allowSelfActivation: v.allowSelfActivation,
     applyToResellers: v.applyToResellers,
     durationValue: v.durationValue,
     durationUnit: v.durationUnit,
     fixedExpiryEnabled: v.fixedExpiryEnabled,
+    fixedExpiryAccountingEnabled: v.fixedExpiryAccountingEnabled,
     fixedExpiryAccounting: v.fixedExpiryAccounting,
+    fixedExpiryTimeEnabled: v.fixedExpiryTimeEnabled,
     fixedExpiryTime: v.fixedExpiryTime,
     addRemainingDays: v.addRemainingDays,
     downloadKbps: v.downloadKbps,
@@ -282,7 +294,7 @@ function validateBillingCycle(v: {
 
 @Injectable()
 export class PackagesService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(private readonly db: DatabaseService) { }
 
   private async validateReferences(
     tx: Prisma.TransactionClient,
@@ -441,12 +453,16 @@ export class PackagesService {
                 defaultBillingType: input.version.defaultBillingType,
                 autoRenewDefault: input.version.autoRenewDefault,
                 autoPaymentDefault: input.version.autoPaymentDefault,
+                pool: input.version.pool ?? null,
+                expirePool: input.version.expirePool ?? null,
                 allowSelfActivation: input.version.allowSelfActivation,
                 applyToResellers: input.version.applyToResellers,
                 durationValue: input.version.durationValue,
                 durationUnit: input.version.durationUnit,
                 fixedExpiryEnabled: input.version.fixedExpiryEnabled,
+                fixedExpiryAccountingEnabled: input.version.fixedExpiryAccountingEnabled,
                 fixedExpiryAccounting: input.version.fixedExpiryAccounting ?? null,
+                fixedExpiryTimeEnabled: input.version.fixedExpiryTimeEnabled,
                 fixedExpiryTime: input.version.fixedExpiryTime ?? null,
                 addRemainingDays: input.version.addRemainingDays,
                 downloadKbps: input.version.downloadKbps,
@@ -593,6 +609,78 @@ export class PackagesService {
     });
   }
 
+  async restore(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const before = await tx.package.findFirst({ where: { id, tenantId: auth.tenantId! } });
+      if (!before) throw Errors.notFound('PACKAGE_NOT_FOUND', 'Package not found.');
+      const updated = await tx.package.update({
+        where: { id: before.id },
+        data: { archivedAt: null, enabled: true },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'package.restored',
+        resourceType: 'package',
+        resourceId: updated.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { code: updated.code },
+      });
+      return { data: { id: updated.id, archivedAt: null, enabled: updated.enabled } };
+    });
+  }
+
+  async remove(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const pkg = await tx.package.findFirst({
+        where: { id, tenantId: auth.tenantId! },
+        include: { versions: { select: { id: true, state: true } } },
+      });
+      if (!pkg) throw Errors.notFound('PACKAGE_NOT_FOUND', 'Package not found.');
+
+      const hasPublished = pkg.versions.some((v) => v.state === 'PUBLISHED' || v.state === 'SUPERSEDED');
+      if (hasPublished) {
+        throw Errors.conflict(
+          'PACKAGE_PUBLISHED_DELETE_BLOCKED',
+          'Published packages retain historical snapshots and cannot be permanently deleted. Archive it instead.',
+        );
+      }
+
+      const [serviceCount, subCount, assignmentCount, agreementCount] = await Promise.all([
+        tx.subscriberService.count({ where: { tenantId: auth.tenantId!, packageId: pkg.id } }),
+        tx.subscription.count({ where: { tenantId: auth.tenantId!, packageId: pkg.id } }),
+        tx.resellerPackageAssignment.count({ where: { tenantId: auth.tenantId!, packageId: pkg.id } }),
+        tx.customerPriceAgreement.count({ where: { tenantId: auth.tenantId!, packageId: pkg.id } }),
+      ]);
+      if (serviceCount > 0 || subCount > 0 || assignmentCount > 0 || agreementCount > 0) {
+        throw Errors.conflict(
+          'PACKAGE_IN_USE',
+          `Cannot delete package "${pkg.name}" because it is referenced by ${serviceCount} service(s), ${subCount} subscription(s), ${assignmentCount} reseller assignment(s), and ${agreementCount} price agreement(s). Archive it instead.`,
+        );
+      }
+
+      await tx.package.delete({ where: { id: pkg.id } });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'package.deleted',
+        resourceType: 'package',
+        resourceId: pkg.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { code: pkg.code, name: pkg.name },
+      });
+      return { data: { deleted: true, id: pkg.id } };
+    });
+  }
+
   async createVersion(auth: AuthContext, packageId: string, input: z.infer<typeof createPackageVersionSchema>) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const pkg = await tx.package.findFirst({
@@ -650,13 +738,18 @@ export class PackagesService {
           defaultBillingType: input.defaultBillingType ?? base.defaultBillingType,
           autoRenewDefault: input.autoRenewDefault ?? base.autoRenewDefault,
           autoPaymentDefault: input.autoPaymentDefault ?? base.autoPaymentDefault,
+          pool: input.pool !== undefined ? input.pool : base.pool,
+          expirePool: input.expirePool !== undefined ? input.expirePool : base.expirePool,
           allowSelfActivation: input.allowSelfActivation ?? base.allowSelfActivation,
           applyToResellers: input.applyToResellers ?? base.applyToResellers,
           durationValue: input.durationValue ?? base.durationValue,
           durationUnit: input.durationUnit ?? base.durationUnit,
           fixedExpiryEnabled: input.fixedExpiryEnabled ?? base.fixedExpiryEnabled,
+          fixedExpiryAccountingEnabled:
+            input.fixedExpiryAccountingEnabled ?? base.fixedExpiryAccountingEnabled,
           fixedExpiryAccounting:
             input.fixedExpiryAccounting !== undefined ? input.fixedExpiryAccounting : base.fixedExpiryAccounting,
+          fixedExpiryTimeEnabled: input.fixedExpiryTimeEnabled ?? base.fixedExpiryTimeEnabled,
           fixedExpiryTime: input.fixedExpiryTime !== undefined ? input.fixedExpiryTime : base.fixedExpiryTime,
           addRemainingDays: input.addRemainingDays ?? base.addRemainingDays,
           downloadKbps: input.downloadKbps ?? base.downloadKbps,
@@ -791,13 +884,21 @@ export class PackagesService {
           ...(input.defaultBillingType !== undefined ? { defaultBillingType: input.defaultBillingType } : {}),
           ...(input.autoRenewDefault !== undefined ? { autoRenewDefault: input.autoRenewDefault } : {}),
           ...(input.autoPaymentDefault !== undefined ? { autoPaymentDefault: input.autoPaymentDefault } : {}),
+          ...(input.pool !== undefined ? { pool: input.pool } : {}),
+          ...(input.expirePool !== undefined ? { expirePool: input.expirePool } : {}),
           ...(input.allowSelfActivation !== undefined ? { allowSelfActivation: input.allowSelfActivation } : {}),
           ...(input.applyToResellers !== undefined ? { applyToResellers: input.applyToResellers } : {}),
           ...(input.durationValue !== undefined ? { durationValue: input.durationValue } : {}),
           ...(input.durationUnit !== undefined ? { durationUnit: input.durationUnit } : {}),
           ...(input.fixedExpiryEnabled !== undefined ? { fixedExpiryEnabled: input.fixedExpiryEnabled } : {}),
+          ...(input.fixedExpiryAccountingEnabled !== undefined
+            ? { fixedExpiryAccountingEnabled: input.fixedExpiryAccountingEnabled }
+            : {}),
           ...(input.fixedExpiryAccounting !== undefined
             ? { fixedExpiryAccounting: input.fixedExpiryAccounting }
+            : {}),
+          ...(input.fixedExpiryTimeEnabled !== undefined
+            ? { fixedExpiryTimeEnabled: input.fixedExpiryTimeEnabled }
             : {}),
           ...(input.fixedExpiryTime !== undefined ? { fixedExpiryTime: input.fixedExpiryTime } : {}),
           ...(input.addRemainingDays !== undefined ? { addRemainingDays: input.addRemainingDays } : {}),
@@ -928,12 +1029,16 @@ export class PackagesService {
         defaultBillingType: version.defaultBillingType,
         autoRenewDefault: version.autoRenewDefault,
         autoPaymentDefault: version.autoPaymentDefault,
+        pool: version.pool,
+        expirePool: version.expirePool,
         allowSelfActivation: version.allowSelfActivation,
         applyToResellers: version.applyToResellers,
         durationValue: version.durationValue,
         durationUnit: version.durationUnit,
         fixedExpiryEnabled: version.fixedExpiryEnabled,
+        fixedExpiryAccountingEnabled: version.fixedExpiryAccountingEnabled,
         fixedExpiryAccounting: version.fixedExpiryAccounting,
+        fixedExpiryTimeEnabled: version.fixedExpiryTimeEnabled,
         fixedExpiryTime: version.fixedExpiryTime,
         addRemainingDays: version.addRemainingDays,
         downloadKbps: version.downloadKbps,

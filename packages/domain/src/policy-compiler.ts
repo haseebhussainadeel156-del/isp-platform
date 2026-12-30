@@ -161,17 +161,20 @@ export function compileRadiusPolicyPreview(
 ): RadiusCompilePreview {
   const wouldSend: CompiledRadiusAttribute[] = [];
   const warnings: RadiusCompileWarning[] = [];
+  const explicitAttrNames = new Set((spec.extraAttributes ?? []).map((e) => e.attribute));
 
-  // Rate limit
+  // Rate limit (skip synthesized entry when operator provided Mikrotik-Rate-Limit explicitly)
   if (targetVendor === 'MIKROTIK_STUB') {
-    wouldSend.push({
-      vendor: 'MikroTik',
-      attrType: 'REPLY',
-      op: ':=',
-      attribute: 'Mikrotik-Rate-Limit',
-      value: formatMikrotikRateLimit(spec),
-      source: 'rates/burst/priority',
-    });
+    if (!explicitAttrNames.has('Mikrotik-Rate-Limit')) {
+      wouldSend.push({
+        vendor: 'MikroTik',
+        attrType: 'REPLY',
+        op: ':=',
+        attribute: 'Mikrotik-Rate-Limit',
+        value: formatMikrotikRateLimit(spec),
+        source: 'rates/burst/priority',
+      });
+    }
   } else {
     warnings.push({
       code: 'VENDOR_RATE_ATTR_DEFERRED',
@@ -286,7 +289,11 @@ export function compileRadiusPolicyPreview(
       source: 'idleTimeoutSeconds',
     });
   }
-  if (spec.simultaneousSessions !== undefined && spec.simultaneousSessions !== null) {
+  if (
+    spec.simultaneousSessions !== undefined &&
+    spec.simultaneousSessions !== null &&
+    !explicitAttrNames.has('Simultaneous-Use')
+  ) {
     wouldSend.push({
       vendor: 'FreeRADIUS',
       attrType: 'CHECK',
