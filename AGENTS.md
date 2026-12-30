@@ -1,5 +1,10 @@
 # Project Rules
 
+## Challenge Assumptions & Align Before Deciding
+- Do not agree blindly. The user can be wrong or miss edge cases, security risks, or architectural trade-offs.
+- Before settling on a solution, constructively challenge assumptions, point out flaws or better alternatives, and ask focused clarifying questions until both sides are fully aligned on the same page.
+- Only proceed once we have mutually agreed on the conclusion.
+
 ## Plan & Approval Before Code Changes
 - Before making any change in the code, first explain the issue and **why it is happening in simple, plain words**.
 - Next, present a clear, concise plan for the solution and **wait for the user's explicit approval**.
