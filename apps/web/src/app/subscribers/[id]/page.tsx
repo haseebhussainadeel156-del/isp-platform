@@ -139,12 +139,18 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   // Activate / Prorate modal
   const [activateTargetId, setActivateTargetId] = React.useState<string | null>(null);
   const [activateDays, setActivateDays] = React.useState('30');
+  const [activateInvoiceBehavior, setActivateInvoiceBehavior] = React.useState<
+    'NONE_PHASE_2' | 'DRAFT_INVOICE_PHASE_3' | 'PAID_REQUIRED_PHASE_3'
+  >('DRAFT_INVOICE_PHASE_3');
   const [prorationPreview, setProrationPreview] = React.useState<{
     periodStart: string;
     periodEnd: string;
     currency: string;
+    priceLayer?: string;
     estimatedProratedMinor: string;
+    suggestedCustomerMinor?: string;
     estimatedWholesaleMinor?: string;
+    floorApplied?: boolean;
   } | null>(null);
 
   // Renew modal
@@ -293,7 +299,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       const res = (
         await api.post<{ data: NonNullable<typeof prorationPreview> }>(
           `/subscribers/${id}/services/${activateTargetId}/activate`,
-          { days: Number(activateDays) || 30, previewOnly: true, invoiceBehavior: 'NONE_PHASE_2' },
+          { days: Number(activateDays) || 30, previewOnly: true, invoiceBehavior: activateInvoiceBehavior },
         )
       ).data;
       setProrationPreview(res);
@@ -306,15 +312,23 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     e.preventDefault();
     if (!activateTargetId) return;
     try {
-      await api.post(`/subscribers/${id}/services/${activateTargetId}/activate`, {
-        days: Number(activateDays) || 30,
-        previewOnly: false,
-        invoiceBehavior: 'NONE_PHASE_2',
-      });
+      const res = (
+        await api.post<{ data: { heldForPayment?: boolean; invoiceNumber?: string | null } }>(
+          `/subscribers/${id}/services/${activateTargetId}/activate`,
+          { days: Number(activateDays) || 30, previewOnly: false, invoiceBehavior: activateInvoiceBehavior },
+        )
+      ).data;
       setActivateTargetId(null);
       setProrationPreview(null);
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('Service activation queued.', 'success');
+      toast.push(
+        res.heldForPayment
+          ? `Invoice ${res.invoiceNumber ?? ''} issued — provisioning held until paid.`
+          : res.invoiceNumber
+            ? `Service activation queued (draft invoice ${res.invoiceNumber} created).`
+            : 'Service activation queued.',
+        'success',
+      );
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Activation failed', 'error');
     }
@@ -341,16 +355,23 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   async function handleTrustActivate(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api.post('/trust/activate', {
-        partnerId: trustPartnerId,
-        subscriberId: id,
-        packageId: trustPkgId,
-        ...(trustRetailMinor.trim() ? { retailPriceMinor: trustRetailMinor.trim() } : {}),
-        idempotencyKey: `trust:${id}:${trustPkgId}:${Date.now()}`,
-      });
+      const res = (
+        await api.post<{ data: { invoiceNumber?: string; warning?: string | null } }>('/trust/activate', {
+          partnerId: trustPartnerId,
+          subscriberId: id,
+          packageId: trustPkgId,
+          ...(trustRetailMinor.trim() ? { retailPriceMinor: trustRetailMinor.trim() } : {}),
+          idempotencyKey: `trust:${id}:${trustPkgId}:${Date.now()}`,
+        })
+      ).data;
       setTrustOpen(false);
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('Trust activation recorded (invoice issued, wallet debited).', 'success');
+      toast.push(
+        res.warning
+          ? `Trust activated (${res.invoiceNumber ?? ''}). ${res.warning}`
+          : `Trust activation recorded (${res.invoiceNumber ?? ''}).`,
+        res.warning ? 'info' : 'success',
+      );
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Trust activation failed', 'error');
     }
@@ -840,6 +861,16 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           <p style={{ marginTop: 0, fontSize: 12, color: 'var(--isp-muted)' }}>
             Preview fixed-30 proration (<code>monthly × days ÷ 30</code>) before confirming activation.
           </p>
+          <Select
+            label="Invoice Behavior (§10.4)"
+            value={activateInvoiceBehavior}
+            onChange={(e) => setActivateInvoiceBehavior(e.target.value as typeof activateInvoiceBehavior)}
+            options={[
+              { value: 'DRAFT_INVOICE_PHASE_3', label: 'Create draft invoice & queue provisioning' },
+              { value: 'PAID_REQUIRED_PHASE_3', label: 'Issue invoice & hold provisioning until paid' },
+              { value: 'NONE_PHASE_2', label: 'No invoice (CRM queue only)' },
+            ]}
+          />
           <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 10 }}>
             <Input label="Activation Days (1–365)" type="number" min={1} max={365} required value={activateDays} onChange={(e) => setActivateDays(e.target.value)} />
             <Button type="button" size="sm" variant="secondary" onClick={() => void handleProrationPreview()}>
@@ -848,9 +879,11 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           </div>
           {prorationPreview ? (
             <Card>
-              <div style={{ fontSize: 13 }}>
+              <div style={{ fontSize: 13, display: 'grid', gap: 4 }}>
                 <div>Period: <strong>{prorationPreview.periodStart.slice(0, 10)}</strong> → <strong>{prorationPreview.periodEnd.slice(0, 10)}</strong></div>
-                <div>Estimated Customer Retail (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedProratedMinor}</strong></div>
+                <div>Price Layer: <Badge tone="info">{prorationPreview.priceLayer ?? 'SERVICE_STANDARD'}</Badge></div>
+                <div>Exact Retail (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedProratedMinor}</strong></div>
+                <div>Suggested Customer (minor): <strong>{prorationPreview.currency} {prorationPreview.suggestedCustomerMinor ?? prorationPreview.estimatedProratedMinor}</strong> {prorationPreview.floorApplied ? <Badge tone="warning">Floor applied</Badge> : null}</div>
                 <div>Estimated Wholesale Cost (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedWholesaleMinor ?? '0'}</strong></div>
               </div>
             </Card>

@@ -901,8 +901,44 @@ export class PaymentsService {
       }
 
       const activeVer = pkg.versions.find((v) => v.id === pkg.publishedVersionId) ?? pkg.versions[0];
-      const retailMinor = input.retailPriceMinor ?? activeVer.standardRetailMinor;
-      const dueDate = new Date().toISOString().slice(0, 10);
+      // Resolve C-19 3-layer retail price: explicit override -> customer agreement -> reseller retail -> package standard
+      const customerAgreement = await tx.customerPriceAgreement.findFirst({
+        where: {
+          tenantId: auth.tenantId!,
+          subscriberRef: sub.id,
+          packageId: pkg.id,
+          effectiveFrom: { lte: now },
+          AND: [{ OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }] }],
+        },
+        orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+        select: { agreedRetailMinor: true },
+      });
+      const activatingAssign = assignments.find((a) => a.resellerRef === activating.id);
+      const retailMinor =
+        input.retailPriceMinor ??
+        customerAgreement?.agreedRetailMinor ??
+        activatingAssign?.resellerRetailMinor ??
+        activeVer.standardRetailMinor;
+      const dueDate = now.toISOString().slice(0, 10);
+
+      // Neutral arrears warning (C-23: warn, never block)
+      const [writtenOffCount, openArrearsCount] = await Promise.all([
+        tx.invoice.count({
+          where: { tenantId: auth.tenantId!, subscriberId: sub.id, status: 'WRITTEN_OFF' },
+        }),
+        tx.invoice.count({
+          where: {
+            tenantId: auth.tenantId!,
+            subscriberId: sub.id,
+            arising: 'TRUST_ACTIVATION',
+            status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
+          },
+        }),
+      ]);
+      const warning =
+        writtenOffCount > 0 || openArrearsCount > 0
+          ? `Notice: subscriber has ${openArrearsCount} open trust invoice(s) and ${writtenOffCount} written-off invoice(s).`
+          : null;
 
       // Issue trust-funded arrears invoice (no AR journal for wholesale layer — kept cleanly separated per WS-WAL-001!)
       const invoice = await this.billing.createAndOptionallyIssueInvoiceTx(tx, auth, {
@@ -987,6 +1023,37 @@ export class PaymentsService {
         });
       }
 
+      // Activate/extend matching subscriber service so CRM state stays in sync with trust activation (WS-TRUST-001)
+      const svc = await tx.subscriberService.findFirst({
+        where: { tenantId: auth.tenantId!, subscriberId: sub.id, packageId: pkg.id, status: { not: 'TERMINATED' } },
+        orderBy: { createdAt: 'desc' },
+      });
+      const periodStart = now;
+      const periodEnd = new Date(now.getTime() + 30 * 86_400_000);
+      if (svc) {
+        const prevState = svc.status;
+        await tx.subscriberService.update({
+          where: { id: svc.id },
+          data: {
+            status: 'ACTIVE',
+            provisionStatus: 'QUEUED',
+            currentPeriodStart: periodStart,
+            currentPeriodEnd: periodEnd,
+          },
+        });
+        await tx.serviceStateHistory.create({
+          data: {
+            tenantId: auth.tenantId!,
+            serviceId: svc.id,
+            command: 'MARK_PROVISIONED',
+            fromState: prevState,
+            toState: 'ACTIVE',
+            reason: `Trust activated (${invoice.invoiceNumber}) by ${activating.name}`,
+            actorUserId: auth.userId,
+          },
+        });
+      }
+
       // Queue provisioning event via outbox (NO RADIUS call inside DB transaction! WS-WAL-004)
       await enqueueEvent(tx, {
         tenantId: auth.tenantId,
@@ -995,7 +1062,28 @@ export class PaymentsService {
         type: 'network.provisioning_requested',
         dedupeKey: `prov:trust:${input.idempotencyKey}`,
         correlationId: auth.requestId,
-        payload: { subscriberId: sub.id, invoiceId: invoice.id, trustActivation: true, podSent: false },
+        payload: { subscriberId: sub.id, serviceId: svc?.id ?? null, invoiceId: invoice.id, trustActivation: true, podSent: false },
+      });
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'trust.activated',
+        resourceType: 'invoice',
+        resourceId: invoice.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: {
+          partnerId: activating.id,
+          subscriberId: sub.id,
+          packageId: pkg.id,
+          serviceId: svc?.id ?? null,
+          retailMinor: retailMinor.toString(),
+          activatingDebitMinor: calc.activatingDebitMinor.toString(),
+        },
       });
 
       return {
@@ -1003,6 +1091,8 @@ export class PaymentsService {
           idempotentReplay: false,
           invoiceId: invoice.id,
           invoiceNumber: invoice.invoiceNumber,
+          serviceId: svc?.id ?? null,
+          warning,
           wholesaleJournalId: wsJournal.id,
           activatingDebitMinor: calc.activatingDebitMinor.toString(),
           netWholesaleRevenueMinor: calc.netWholesaleRevenueMinor.toString(),

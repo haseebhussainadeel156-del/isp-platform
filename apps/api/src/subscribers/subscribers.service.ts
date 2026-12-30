@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { writeAudit } from '@isp/audit';
+import { TENANT_SETTING_DEFAULTS } from '@isp/config';
 import { Prisma } from '@isp/database';
 import {
   InvalidStateTransitionError,
@@ -11,7 +12,6 @@ import {
   buildRenewalIdempotencyKey,
   computeProratedActivation,
   customDaysExpiry,
-  EXACT_MINOR_UNIT_POLICY,
   nextRollingAnchorDate,
   normalizeEmail,
   normalizeIdentityNumber,
@@ -22,6 +22,7 @@ import {
   transitionServiceState,
   validateCustomFieldValues,
   type AccountTransitionCommand,
+  type CurrencyRoundingPolicy,
   type CustomFieldDef,
   type ServiceLifecycleState,
   type ServiceTransitionCommand,
@@ -33,6 +34,7 @@ import { Errors } from '../common/errors';
 import { decodeCursor, listQuerySchema, paged } from '../common/pagination';
 import { isUniqueViolation } from '../common/prisma-errors';
 import { parseWith } from '../common/zod';
+import { BillingService } from '../billing/billing.service';
 import { DatabaseService } from '../database/database.module';
 
 export const addressSchema = z
@@ -302,7 +304,10 @@ function generateReference(): string {
 
 @Injectable()
 export class SubscribersService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly billing: BillingService,
+  ) {}
 
   private scope(auth: AuthContext): Prisma.SubscriberWhereInput {
     return {
@@ -1224,26 +1229,69 @@ export class SubscribersService {
             })()
           : customDaysExpiry(startAt, input.days);
 
-      const resellerAssign = svc.subscriber.partnerRef
-        ? await tx.resellerPackageAssignment.findFirst({
-            where: {
-              tenantId: auth.tenantId!,
-              resellerRef: svc.subscriber.partnerRef,
-              packageId: svc.packageId,
-              effectiveFrom: { lte: startAt },
-              OR: [{ effectiveTo: null }, { effectiveTo: { gt: startAt } }],
-            },
-            orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
-            select: { wholesaleMinor: true },
-          })
-        : null;
+      const [resellerAssign, customerAgreement, settingRows] = await Promise.all([
+        svc.subscriber.partnerRef
+          ? tx.resellerPackageAssignment.findFirst({
+              where: {
+                tenantId: auth.tenantId!,
+                resellerRef: svc.subscriber.partnerRef,
+                packageId: svc.packageId,
+                effectiveFrom: { lte: startAt },
+                OR: [{ effectiveTo: null }, { effectiveTo: { gt: startAt } }],
+              },
+              orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+              select: { wholesaleMinor: true, resellerRetailMinor: true },
+            })
+          : null,
+        tx.customerPriceAgreement.findFirst({
+          where: {
+            tenantId: auth.tenantId!,
+            subscriberRef: subscriberId,
+            packageId: svc.packageId,
+            effectiveFrom: { lte: startAt },
+            AND: [{ OR: [{ effectiveTo: null }, { effectiveTo: { gt: startAt } }] }],
+          },
+          orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+          select: { agreedRetailMinor: true },
+        }),
+        tx.setting.findMany({
+          where: {
+            tenantId: auth.tenantId!,
+            key: { in: ['billing.currency_decimals', 'billing.enforce_price_step', 'billing.price_step'] },
+          },
+        }),
+      ]);
+
+      const settingsMap = new Map(settingRows.map((s) => [s.key, s.value]));
+      const rawStep = settingsMap.get('billing.price_step');
+      const policy: CurrencyRoundingPolicy = {
+        currency: svc.currency,
+        decimals:
+          typeof settingsMap.get('billing.currency_decimals') === 'number'
+            ? (settingsMap.get('billing.currency_decimals') as number)
+            : TENANT_SETTING_DEFAULTS['billing.currency_decimals'],
+        enforceStep:
+          typeof settingsMap.get('billing.enforce_price_step') === 'boolean'
+            ? (settingsMap.get('billing.enforce_price_step') as boolean)
+            : TENANT_SETTING_DEFAULTS['billing.enforce_price_step'],
+        priceStepMinor: BigInt(
+          typeof rawStep === 'number' && Number.isInteger(rawStep) && rawStep >= 1
+            ? rawStep
+            : TENANT_SETTING_DEFAULTS['billing.price_step'],
+        ),
+      };
+
+      const retailMonthly =
+        customerAgreement?.agreedRetailMinor ??
+        resellerAssign?.resellerRetailMinor ??
+        svc.agreedMonthlyMinor;
+      const priceLayer = customerAgreement
+        ? 'CUSTOMER_AGREEMENT'
+        : resellerAssign?.resellerRetailMinor !== null && resellerAssign?.resellerRetailMinor !== undefined
+          ? 'RESELLER_RETAIL'
+          : 'SERVICE_STANDARD';
       const wholesaleMonthly = resellerAssign?.wholesaleMinor ?? 0n;
-      const proration = computeProratedActivation(
-        svc.agreedMonthlyMinor,
-        wholesaleMonthly,
-        input.days,
-        EXACT_MINOR_UNIT_POLICY(svc.currency, 2),
-      );
+      const proration = computeProratedActivation(retailMonthly, wholesaleMonthly, input.days, policy);
 
       if (input.previewOnly) {
         return {
@@ -1255,15 +1303,43 @@ export class SubscribersService {
             days: input.days,
             invoiceBehavior: input.invoiceBehavior,
             currency: svc.currency,
+            priceLayer,
             estimatedProratedMinor: proration.exactRetailMinor.toString(),
+            suggestedCustomerMinor: proration.suggestedCustomerMinor.toString(),
             estimatedWholesaleMinor: proration.walletDeductionMinor.toString(),
-            moneyMoved: false,
+            floorApplied: proration.floorApplied,
+            moneyMoved: input.invoiceBehavior !== 'NONE_PHASE_2',
           },
         };
       }
 
+      // Wire real invoiceBehavior (§10.4): PAID_REQUIRED holds provisioning until invoice is paid.
+      let createdInvoice: { id: string; invoiceNumber: string; status: string } | null = null;
+      const holdForPayment = input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3';
+      if (input.invoiceBehavior === 'DRAFT_INVOICE_PHASE_3' || input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3') {
+        const periodKey = buildPeriodKey(startAt, endAt);
+        const inv = await this.billing.createAndOptionallyIssueInvoiceTx(tx, auth, {
+          subscriberId,
+          partnerId: svc.subscriber.partnerRef ?? null,
+          periodKey,
+          arising: 'PAID_RENEWAL',
+          dueDate: startAt.toISOString().slice(0, 10),
+          notes: `Service activation (${svc.username}, ${input.days}d)`,
+          issueImmediately: holdForPayment,
+          lines: [
+            {
+              description: `Service activation: ${svc.username} (${input.days} day(s))`,
+              quantity: 1,
+              unitPriceMinor: proration.suggestedCustomerMinor,
+              applicability: 'RECURRING',
+            },
+          ],
+        });
+        createdInvoice = { id: inv.id, invoiceNumber: inv.invoiceNumber, status: inv.status };
+      }
+
       const nextState: ServiceLifecycleState =
-        svc.status === 'DRAFT' || svc.status === 'FAILED'
+        !holdForPayment && (svc.status === 'DRAFT' || svc.status === 'FAILED')
           ? transitionServiceState(svc.status as ServiceLifecycleState, 'REQUEST_PROVISIONING')
           : (svc.status as ServiceLifecycleState);
 
@@ -1271,7 +1347,7 @@ export class SubscribersService {
         where: { id: svc.id },
         data: {
           status: nextState,
-          provisionStatus: 'QUEUED',
+          provisionStatus: holdForPayment ? 'NOT_REQUESTED' : 'QUEUED',
           invoiceBehavior: input.invoiceBehavior,
           currentPeriodStart: startAt,
           currentPeriodEnd: endAt,
@@ -1287,31 +1363,34 @@ export class SubscribersService {
             command: 'REQUEST_PROVISIONING',
             fromState: svc.status,
             toState: nextState,
-            reason: `Activated for ${input.days} day(s); invoiceBehavior=${input.invoiceBehavior} (money waits for Phase 3)`,
+            reason: `Activated for ${input.days} day(s); invoiceBehavior=${input.invoiceBehavior}${createdInvoice ? `; invoice=${createdInvoice.invoiceNumber}` : ''}`,
             actorUserId: auth.userId,
           },
         });
       }
 
-      await enqueueEvent(tx, {
-        tenantId: auth.tenantId,
-        aggregateType: 'service',
-        aggregateId: svc.id,
-        type: 'service.activation_requested',
-        correlationId: auth.requestId,
-        payload: {
-          serviceId: svc.id,
-          subscriberId,
-          periodStart: startAt.toISOString(),
-          periodEnd: endAt.toISOString(),
-          days: input.days,
-          invoiceBehavior: input.invoiceBehavior,
-          moneyMoved: false,
-        },
-      });
+      if (!holdForPayment) {
+        await enqueueEvent(tx, {
+          tenantId: auth.tenantId,
+          aggregateType: 'service',
+          aggregateId: svc.id,
+          type: 'service.activation_requested',
+          correlationId: auth.requestId,
+          payload: {
+            serviceId: svc.id,
+            subscriberId,
+            periodStart: startAt.toISOString(),
+            periodEnd: endAt.toISOString(),
+            days: input.days,
+            invoiceBehavior: input.invoiceBehavior,
+            invoiceId: createdInvoice?.id ?? null,
+            moneyMoved: Boolean(createdInvoice),
+          },
+        });
+      }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
-        actorType: 'USER',
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
         action: 'service.activated',
@@ -1325,18 +1404,29 @@ export class SubscribersService {
           periodEnd: endAt.toISOString(),
           days: input.days,
           invoiceBehavior: input.invoiceBehavior,
-          moneyMoved: false,
+          invoiceId: createdInvoice?.id ?? null,
+          priceLayer,
+          suggestedCustomerMinor: proration.suggestedCustomerMinor.toString(),
+          heldForPayment: holdForPayment,
         },
       });
 
       return {
         data: {
           service: toServiceDto(updated),
+          invoiceId: createdInvoice?.id ?? null,
+          invoiceNumber: createdInvoice?.invoiceNumber ?? null,
+          invoiceStatus: createdInvoice?.status ?? null,
+          heldForPayment: holdForPayment,
           proration: {
+            priceLayer,
             estimatedProratedMinor: proration.exactRetailMinor.toString(),
+            suggestedCustomerMinor: proration.suggestedCustomerMinor.toString(),
+            estimatedWholesaleMinor: proration.walletDeductionMinor.toString(),
+            floorApplied: proration.floorApplied,
             currency: svc.currency,
           },
-          moneyMoved: false,
+          moneyMoved: Boolean(createdInvoice),
         },
       };
     });
@@ -1410,7 +1500,7 @@ export class SubscribersService {
         svc.agreedMonthlyMinor,
         svc.agreedMonthlyMinor,
         input.days,
-        EXACT_MINOR_UNIT_POLICY(svc.currency, 2),
+        { currency: svc.currency, decimals: 2, enforceStep: false, priceStepMinor: 1n },
       );
 
       let renewal;
