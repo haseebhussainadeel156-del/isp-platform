@@ -38,6 +38,56 @@ export function partnerTaxSettingKey(partnerId: string): string {
   return `partner.${partnerId}.tax_config`;
 }
 
+export function partnerControlsSettingKey(partnerId: string): string {
+  return `partner.${partnerId}.controls`;
+}
+
+export const partnerControlsSchema = z.object({
+  allowCreateCustomer: z.boolean().default(false),
+  allowDeleteCustomer: z.boolean().default(false),
+  allowSetPackage: z.boolean().default(false),
+  allowCustomExpiry: z.boolean().default(false),
+  allowConnectionStatus: z.boolean().default(false),
+  allowMacLock: z.boolean().default(false),
+  allowIpLock: z.boolean().default(false),
+  allowSms: z.boolean().default(false),
+  allowCreateDealer: z.boolean().default(false),
+  allowDeleteDealer: z.boolean().default(false),
+  allowCreateSubDealer: z.boolean().default(false),
+  allowDeleteSubDealer: z.boolean().default(false),
+  limitCustomersEnabled: z.boolean().default(false),
+  maxCustomers: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  limitDealersEnabled: z.boolean().default(false),
+  maxDealers: z.number().int().min(0).max(100_000).nullable().optional(),
+  limitSubDealersEnabled: z.boolean().default(false),
+  maxSubDealers: z.number().int().min(0).max(100_000).nullable().optional(),
+  applyToSubPartners: z.boolean().default(false),
+});
+
+export type PartnerControls = z.infer<typeof partnerControlsSchema>;
+
+export const DEFAULT_PARTNER_CONTROLS: PartnerControls = {
+  allowCreateCustomer: false,
+  allowDeleteCustomer: false,
+  allowSetPackage: false,
+  allowCustomExpiry: false,
+  allowConnectionStatus: false,
+  allowMacLock: false,
+  allowIpLock: false,
+  allowSms: false,
+  allowCreateDealer: false,
+  allowDeleteDealer: false,
+  allowCreateSubDealer: false,
+  allowDeleteSubDealer: false,
+  limitCustomersEnabled: false,
+  maxCustomers: null,
+  limitDealersEnabled: false,
+  maxDealers: null,
+  limitSubDealersEnabled: false,
+  maxSubDealers: null,
+  applyToSubPartners: false,
+};
+
 export const createPartnerSchema = z.object({
   name: z.string().trim().min(2).max(120),
   code: z
@@ -464,6 +514,112 @@ export class PartnersService {
     });
   }
 
+  async getControls(auth: AuthContext, partnerId: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot view settings outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId! },
+        select: { id: true, name: true, tier: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const [row, customerCount, dealerCount, subDealerCount] = await Promise.all([
+        tx.setting.findUnique({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key: partnerControlsSettingKey(partnerId) } },
+          select: { value: true },
+        }),
+        tx.subscriber.count({ where: { tenantId: auth.tenantId!, partnerRef: partnerId } }),
+        tx.partner.count({ where: { tenantId: auth.tenantId!, parentPartnerId: partnerId, tier: 'DEALER' } }),
+        tx.partner.count({ where: { tenantId: auth.tenantId!, parentPartnerId: partnerId, tier: 'SUB_DEALER' } }),
+      ]);
+
+      const parsed = partnerControlsSchema.safeParse(row?.value ?? {});
+      const controls: PartnerControls = parsed.success ? parsed.data : { ...DEFAULT_PARTNER_CONTROLS };
+
+      return {
+        data: {
+          partnerId: partner.id,
+          partnerName: partner.name,
+          tier: partner.tier,
+          controls,
+          usage: {
+            customers: customerCount,
+            dealers: dealerCount,
+            subDealers: subDealerCount,
+          },
+        },
+      };
+    });
+  }
+
+  async updateControls(auth: AuthContext, partnerId: string, input: PartnerControls) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot update settings outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId! },
+        select: { id: true, name: true, tier: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const targetIds: string[] = [partnerId];
+      if (input.applyToSubPartners) {
+        const allPartners = await tx.partner.findMany({
+          where: { tenantId: auth.tenantId! },
+          select: { id: true, parentPartnerId: true },
+        });
+        const queue = [partnerId];
+        const visited = new Set([partnerId]);
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          for (const p of allPartners) {
+            if (p.parentPartnerId === cur && !visited.has(p.id)) {
+              visited.add(p.id);
+              targetIds.push(p.id);
+              queue.push(p.id);
+            }
+          }
+        }
+      }
+
+      for (const tid of targetIds) {
+        const key = partnerControlsSettingKey(tid);
+        await tx.setting.upsert({
+          where: { tenantId_key: { tenantId: auth.tenantId!, key } },
+          create: {
+            tenantId: auth.tenantId!,
+            key,
+            value: input as unknown as Prisma.InputJsonValue,
+            updatedByUserId: auth.userId,
+          },
+          update: {
+            value: input as unknown as Prisma.InputJsonValue,
+            updatedByUserId: auth.userId,
+          },
+        });
+      }
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.controls_updated',
+        resourceType: 'partner',
+        resourceId: partnerId,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { appliedCount: targetIds.length, applyToSubPartners: input.applyToSubPartners },
+      });
+
+      return { data: { updated: true, appliedCount: targetIds.length, controls: input } };
+    });
+  }
+
   async clearTaxConfig(auth: AuthContext, id: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({
@@ -540,6 +696,42 @@ export class PartnersService {
               'ISP_OWNER_CANNOT_LINK_AS_PARTNER_STAFF',
               'The ISP Owner cannot be assigned as staff of a partner. Choose a staff member instead.',
             );
+          }
+        }
+
+        // Enforce parent partner Dealer / Sub-Dealer limits strictly (even for ISP Owner) until limit is raised.
+        if (input.parentPartnerId && (input.tier === 'DEALER' || input.tier === 'SUB_DEALER')) {
+          const ctrlRow = await tx.setting.findUnique({
+            where: { tenantId_key: { tenantId: auth.tenantId!, key: partnerControlsSettingKey(input.parentPartnerId) } },
+            select: { value: true },
+          });
+          if (ctrlRow?.value) {
+            const parsedCtrl = partnerControlsSchema.safeParse(ctrlRow.value);
+            if (parsedCtrl.success) {
+              const ctrl = parsedCtrl.data;
+              if (input.tier === 'DEALER' && ctrl.limitDealersEnabled && ctrl.maxDealers !== null && ctrl.maxDealers !== undefined) {
+                const cur = await tx.partner.count({
+                  where: { tenantId: auth.tenantId!, parentPartnerId: input.parentPartnerId, tier: 'DEALER' },
+                });
+                if (cur >= ctrl.maxDealers) {
+                  throw Errors.conflict(
+                    'PARTNER_DEALER_LIMIT_REACHED',
+                    `This Franchise has reached its Dealer limit (${cur}/${ctrl.maxDealers}). Increase the limit in Permissions & Limits first.`,
+                  );
+                }
+              }
+              if (input.tier === 'SUB_DEALER' && ctrl.limitSubDealersEnabled && ctrl.maxSubDealers !== null && ctrl.maxSubDealers !== undefined) {
+                const cur = await tx.partner.count({
+                  where: { tenantId: auth.tenantId!, parentPartnerId: input.parentPartnerId, tier: 'SUB_DEALER' },
+                });
+                if (cur >= ctrl.maxSubDealers) {
+                  throw Errors.conflict(
+                    'PARTNER_SUBDEALER_LIMIT_REACHED',
+                    `This Dealer has reached its Sub-Dealer limit (${cur}/${ctrl.maxSubDealers}). Increase the limit in Permissions & Limits first.`,
+                  );
+                }
+              }
+            }
           }
         }
 

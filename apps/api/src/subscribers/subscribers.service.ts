@@ -614,6 +614,26 @@ export class SubscribersService {
           if (!area) throw Errors.badRequest('AREA_NOT_FOUND', 'Area does not exist in this workspace.');
         }
 
+        // Enforce partner max customer limit strictly (even for ISP Owner) until limit is raised.
+        if (input.partnerRef) {
+          const ctrlRow = await tx.setting.findUnique({
+            where: { tenantId_key: { tenantId: auth.tenantId!, key: `partner.${input.partnerRef}.controls` } },
+            select: { value: true },
+          });
+          const val = ctrlRow?.value as { limitCustomersEnabled?: boolean; maxCustomers?: number | null } | undefined;
+          if (val?.limitCustomersEnabled && typeof val.maxCustomers === 'number') {
+            const curCount = await tx.subscriber.count({
+              where: { tenantId: auth.tenantId!, partnerRef: input.partnerRef },
+            });
+            if (curCount >= val.maxCustomers) {
+              throw Errors.conflict(
+                'PARTNER_CUSTOMER_LIMIT_REACHED',
+                `This partner has reached its customer limit (${curCount}/${val.maxCustomers}). Increase the limit in the partner's Permissions & Limits tab first.`,
+              );
+            }
+          }
+        }
+
         // 4. Create subscriber
         await this.validatePartnerRefTx(tx, auth, input.partnerRef);
         const sub = await tx.subscriber.create({

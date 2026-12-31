@@ -180,6 +180,87 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
     enabled: tab === 'tax',
     queryFn: async () => (await api.get<{ data: TaxConfigPayload }>(`/partners/${id}/tax-config`)).data,
   });
+  const controlsQuery = useQuery({
+    queryKey: ['partners', 'controls', id],
+    enabled: tab === 'controls',
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: {
+            controls: {
+              allowCreateCustomer: boolean;
+              allowDeleteCustomer: boolean;
+              allowSetPackage: boolean;
+              allowCustomExpiry: boolean;
+              allowConnectionStatus: boolean;
+              allowMacLock: boolean;
+              allowIpLock: boolean;
+              allowSms: boolean;
+              allowCreateDealer: boolean;
+              allowDeleteDealer: boolean;
+              allowCreateSubDealer: boolean;
+              allowDeleteSubDealer: boolean;
+              limitCustomersEnabled: boolean;
+              maxCustomers: number | null;
+              limitDealersEnabled: boolean;
+              maxDealers: number | null;
+              limitSubDealersEnabled: boolean;
+              maxSubDealers: number | null;
+              applyToSubPartners: boolean;
+            };
+            usage: { customers: number; dealers: number; subDealers: number };
+          };
+        }>(`/partners/${id}/controls`)
+      ).data,
+  });
+  const [ctrlForm, setCtrlForm] = React.useState<{
+    allowCreateCustomer: boolean;
+    allowDeleteCustomer: boolean;
+    allowSetPackage: boolean;
+    allowCustomExpiry: boolean;
+    allowConnectionStatus: boolean;
+    allowMacLock: boolean;
+    allowIpLock: boolean;
+    allowSms: boolean;
+    allowCreateDealer: boolean;
+    allowDeleteDealer: boolean;
+    allowCreateSubDealer: boolean;
+    allowDeleteSubDealer: boolean;
+    limitCustomersEnabled: boolean;
+    maxCustomers: number | null;
+    limitDealersEnabled: boolean;
+    maxDealers: number | null;
+    limitSubDealersEnabled: boolean;
+    maxSubDealers: number | null;
+    applyToSubPartners: boolean;
+  }>({
+    allowCreateCustomer: false,
+    allowDeleteCustomer: false,
+    allowSetPackage: false,
+    allowCustomExpiry: false,
+    allowConnectionStatus: false,
+    allowMacLock: false,
+    allowIpLock: false,
+    allowSms: false,
+    allowCreateDealer: false,
+    allowDeleteDealer: false,
+    allowCreateSubDealer: false,
+    allowDeleteSubDealer: false,
+    limitCustomersEnabled: false,
+    maxCustomers: null,
+    limitDealersEnabled: false,
+    maxDealers: null,
+    limitSubDealersEnabled: false,
+    maxSubDealers: null,
+    applyToSubPartners: false,
+  });
+  const [savingControls, setSavingControls] = React.useState(false);
+
+  React.useEffect(() => {
+    if (controlsQuery.data?.controls) {
+      setCtrlForm(controlsQuery.data.controls);
+    }
+  }, [controlsQuery.data]);
   const auditQuery = useQuery({
     queryKey: ['audit', 'partner', id],
     enabled: canReadAudit && tab === 'activity',
@@ -652,6 +733,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             { id: 'subscribers', label: `Subscribers (${subscriberCount})` },
             { id: 'rates', label: 'Package Rates' },
             { id: 'wallet', label: 'Wallet' },
+            { id: 'controls', label: 'Permissions & Limits' },
             { id: 'tax', label: `Tax Config${p.hasTaxOverride ? ' *' : ''}` },
             ...(canReadAudit ? [{ id: 'activity', label: 'Activity' }] : []),
           ]}
@@ -1189,6 +1271,202 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               </div>
             );
           })()
+        )
+      ) : null}
+
+      {tab === 'controls' ? (
+        controlsQuery.isError ? (
+          <ErrorState message="Could not load partner permissions & limits." onRetry={() => void controlsQuery.refetch()} />
+        ) : controlsQuery.isLoading ? (
+          <LoadingState />
+        ) : (
+          <Card>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingControls(true);
+                try {
+                  const res = await api.put<{ data: { appliedCount: number } }>(`/partners/${id}/controls`, ctrlForm);
+                  await qc.invalidateQueries({ queryKey: ['partners', 'controls', id] });
+                  toast.push(
+                    res.data.appliedCount > 1
+                      ? `Saved and applied to ${res.data.appliedCount} partner(s).`
+                      : 'Permissions & limits saved.',
+                    'success',
+                  );
+                } catch (err) {
+                  toast.push(err instanceof Error ? err.message : 'Could not save permissions & limits.', 'error');
+                } finally {
+                  setSavingControls(false);
+                }
+              }}
+            >
+              <div style={{ marginBottom: 14 }}>
+                <h2 style={{ margin: 0, fontSize: 16 }}>Permissions &amp; Limits</h2>
+                <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--isp-text-muted)' }}>
+                  Everything starts <strong>Off</strong>. Turn on only what this partner is allowed to use. When a limit is full, even the company owner cannot add more until the limit is raised.
+                </p>
+              </div>
+
+              <div style={{ display: 'grid', gap: 10 }}>
+                {(
+                  [
+                    ['allowCreateCustomer', 'Create Customer'],
+                    ['allowDeleteCustomer', 'Delete Customer'],
+                    ['allowSetPackage', 'Set / Change Package'],
+                    ['allowCustomExpiry', 'Allow Custom Expiry'],
+                    ['allowConnectionStatus', 'View Connection Status'],
+                    ['allowMacLock', 'MAC Lock'],
+                    ['allowIpLock', 'IP Lock'],
+                    ['allowSms', 'Send Customer SMS'],
+                    ['allowCreateDealer', 'Create Dealer'],
+                    ['allowDeleteDealer', 'Delete Dealer'],
+                    ['allowCreateSubDealer', 'Create Sub-Dealer'],
+                    ['allowDeleteSubDealer', 'Delete Sub-Dealer'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const on = ctrlForm[key];
+                  return (
+                    <div
+                      key={key}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '8px 12px',
+                        borderRadius: 8,
+                        border: '1px solid var(--isp-border)',
+                      }}
+                    >
+                      <span style={{ fontSize: 14, fontWeight: 500 }}>{label}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!canUpdate}
+                        variant={on ? 'primary' : 'secondary'}
+                        onClick={() => setCtrlForm((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      >
+                        {on ? 'On' : 'Off'}
+                      </Button>
+                    </div>
+                  );
+                })}
+
+                <div
+                  style={{
+                    marginTop: 6,
+                    paddingTop: 12,
+                    borderTop: '1px solid var(--isp-border)',
+                    display: 'grid',
+                    gap: 10,
+                  }}
+                >
+                  {(
+                    [
+                      ['limitCustomersEnabled', 'maxCustomers', 'Customer Limit', controlsQuery.data?.usage.customers ?? 0],
+                      ['limitDealersEnabled', 'maxDealers', 'Dealer Limit', controlsQuery.data?.usage.dealers ?? 0],
+                      ['limitSubDealersEnabled', 'maxSubDealers', 'Sub-Dealer Limit', controlsQuery.data?.usage.subDealers ?? 0],
+                    ] as const
+                  ).map(([toggleKey, maxKey, label, used]) => {
+                    const enabled = ctrlForm[toggleKey];
+                    const maxVal = ctrlForm[maxKey];
+                    return (
+                      <div
+                        key={toggleKey}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 10,
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: '1px solid var(--isp-border)',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 14, fontWeight: 500 }}>{label}</div>
+                          <div style={{ fontSize: 12, color: 'var(--isp-text-muted)' }}>
+                            Currently using: <strong>{used}</strong>
+                            {enabled && typeof maxVal === 'number' ? ` / ${maxVal}` : ' (no limit)'}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!canUpdate}
+                            variant={enabled ? 'primary' : 'secondary'}
+                            onClick={() => setCtrlForm((prev) => ({ ...prev, [toggleKey]: !prev[toggleKey] }))}
+                          >
+                            {enabled ? 'On' : 'Off'}
+                          </Button>
+                          {enabled ? (
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canUpdate}
+                              placeholder="e.g. 100"
+                              value={maxVal ?? ''}
+                              onChange={(e) =>
+                                setCtrlForm((prev) => ({
+                                  ...prev,
+                                  [maxKey]: e.target.value === '' ? null : Math.max(0, Number(e.target.value)),
+                                }))
+                              }
+                              style={{
+                                width: 110,
+                                padding: '6px 8px',
+                                borderRadius: 6,
+                                border: '1px solid var(--isp-border)',
+                              }}
+                            />
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid var(--isp-primary)',
+                    background: 'var(--isp-bg-subtle, rgba(0,0,0,0.02))',
+                    marginTop: 4,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>Apply to Sub-Partners</div>
+                    <div style={{ fontSize: 12, color: 'var(--isp-text-muted)' }}>
+                      Copies these same switches and limits to all Dealers &amp; Sub-Dealers under this partner when you save.
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canUpdate}
+                    variant={ctrlForm.applyToSubPartners ? 'primary' : 'secondary'}
+                    onClick={() => setCtrlForm((prev) => ({ ...prev, applyToSubPartners: !prev.applyToSubPartners }))}
+                  >
+                    {ctrlForm.applyToSubPartners ? 'On' : 'Off'}
+                  </Button>
+                </div>
+              </div>
+
+              {canUpdate ? (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+                  <Button type="submit" disabled={savingControls}>
+                    {savingControls ? 'Saving…' : 'Save Permissions & Limits'}
+                  </Button>
+                </div>
+              ) : null}
+            </form>
+          </Card>
         )
       ) : null}
 

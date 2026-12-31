@@ -280,7 +280,7 @@ export class PaymentsService {
 
       let effectiveCollectorUserId = auth.userId;
       if (input.collectorUserId && input.collectorUserId !== auth.userId) {
-        if (!auth.isPlatformOwner && !auth.permissions.includes('identity.user.read')) {
+        if (!auth.isPlatformOwner && !auth.currentPermissions.has('identity.user.read')) {
           throw Errors.forbidden(
             'COLLECTOR_ASSIGN_FORBIDDEN',
             'You can only record payments under your own name.',

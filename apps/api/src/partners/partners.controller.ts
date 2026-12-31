@@ -7,6 +7,7 @@ import {
   PartnersService,
   assignPartnerPackageSchema,
   createPartnerSchema,
+  partnerControlsSchema,
   reassignParentSchema,
   updatePartnerAssignmentSchema,
   updatePartnerSchema,
@@ -119,6 +120,24 @@ export class PartnersController {
   @ApiOperation({ summary: 'List subscribers assigned to this partner' })
   listSubscribers(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.partners.listSubscribers(auth, id);
+  }
+
+  @Get(':id/controls')
+  @RequirePermission('partner.partner.read')
+  @ApiOperation({ summary: 'Get partner feature toggles, limits, and current usage' })
+  getControls(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.partners.getControls(auth, id);
+  }
+
+  @Put(':id/controls')
+  @RequirePermission('partner.partner.update')
+  @ApiOperation({ summary: 'Update partner feature toggles and limits (optionally apply to sub-partners)' })
+  updateControls(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.partners.updateControls(auth, id, parseWith(partnerControlsSchema, body));
   }
 
   @Get(':id/tax-config')
