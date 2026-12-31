@@ -8,6 +8,7 @@ import {
   assignPartnerPackageSchema,
   createPartnerSchema,
   reassignParentSchema,
+  updatePartnerAssignmentSchema,
   updatePartnerSchema,
   updatePartnerTaxConfigSchema,
 } from './partners.service';
@@ -88,6 +89,29 @@ export class PartnersController {
     @Body() body: unknown,
   ) {
     return this.partners.assignPackage(auth, id, parseWith(assignPartnerPackageSchema, body));
+  }
+
+  @Patch(':id/assignments/:assignmentId')
+  @RequirePermission('catalog.price.assign')
+  @ApiOperation({ summary: 'Edit a partner package rate assignment (cost price, selling price, end date, note)' })
+  updateAssignment(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('assignmentId', new ParseUUIDPipe()) assignmentId: string,
+    @Body() body: unknown,
+  ) {
+    return this.partners.updateAssignment(auth, id, assignmentId, parseWith(updatePartnerAssignmentSchema, body));
+  }
+
+  @Delete(':id/assignments/:assignmentId')
+  @RequirePermission('catalog.price.assign')
+  @ApiOperation({ summary: 'Remove a partner package rate assignment' })
+  removeAssignment(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('assignmentId', new ParseUUIDPipe()) assignmentId: string,
+  ) {
+    return this.partners.removeAssignment(auth, id, assignmentId);
   }
 
   @Get(':id/subscribers')

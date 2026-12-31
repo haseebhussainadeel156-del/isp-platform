@@ -208,6 +208,16 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const [resellerRetailMinor, setResellerRetailMinor] = React.useState('');
   const [rateEffectiveTo, setRateEffectiveTo] = React.useState('');
   const [rateReason, setRateReason] = React.useState('');
+  const [editRate, setEditRate] = React.useState<{
+    id: string;
+    packageName: string;
+    currency: string;
+    wholesale: string;
+    retail: string;
+    effectiveTo: string;
+    reason: string;
+  } | null>(null);
+  const [editRateBusy, setEditRateBusy] = React.useState(false);
 
   // Wallet action modal
   const [walletAction, setWalletAction] = React.useState<WalletActionType | null>(null);
@@ -324,6 +334,63 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       toast.push('Package rate saved.', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Could not save rate.', 'error');
+    }
+  }
+
+  async function handleEditRateSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editRate) return;
+    const wsMinor = parseMoneyToMinor(editRate.wholesale);
+    if (!wsMinor) {
+      toast.push('Please enter a valid cost price (for example 10 or 12.50).', 'error');
+      return;
+    }
+    const retMinor = editRate.retail.trim() ? parseMoneyToMinor(editRate.retail) : null;
+    if (editRate.retail.trim() && !retMinor) {
+      toast.push('Please enter a valid selling price (for example 15 or 19.99).', 'error');
+      return;
+    }
+    setEditRateBusy(true);
+    try {
+      await api.patch(`/partners/${id}/assignments/${editRate.id}`, {
+        wholesaleMinor: wsMinor,
+        resellerRetailMinor: retMinor,
+        effectiveTo: editRate.effectiveTo.trim()
+          ? new Date(`${editRate.effectiveTo}T23:59:59.000Z`).toISOString()
+          : null,
+        reason: editRate.reason.trim() || null,
+      });
+      setEditRate(null);
+      await qc.invalidateQueries({ queryKey: ['partners', 'assignments', id] });
+      toast.push('Package rate updated.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not update rate.', 'error');
+    } finally {
+      setEditRateBusy(false);
+    }
+  }
+
+  async function handleStopRate(assignmentId: string, packageName: string) {
+    if (!window.confirm(`Stop using "${packageName}" for this partner from today? Past history stays safe.`)) return;
+    try {
+      await api.patch(`/partners/${id}/assignments/${assignmentId}`, {
+        effectiveTo: new Date().toISOString(),
+      });
+      await qc.invalidateQueries({ queryKey: ['partners', 'assignments', id] });
+      toast.push(`Stopped "${packageName}" for this partner.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not stop rate.', 'error');
+    }
+  }
+
+  async function handleRemoveRate(assignmentId: string, packageName: string) {
+    if (!window.confirm(`Remove "${packageName}" from this partner's rate list?`)) return;
+    try {
+      await api.delete(`/partners/${id}/assignments/${assignmentId}`);
+      await qc.invalidateQueries({ queryKey: ['partners', 'assignments', id] });
+      toast.push(`Removed "${packageName}".`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not remove rate.', 'error');
     }
   }
 
@@ -823,16 +890,27 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           <ErrorState message="Could not load rate assignments." onRetry={() => void assignmentsQuery.refetch()} />
         ) : (
           <Card>
-            {assignmentsQuery.data ? (
-              <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
                 Currency: <Badge tone="info">{effectiveCurrency}</Badge>
               </div>
-            ) : null}
+              <Link href="/packages">
+                <Button type="button" size="sm" variant="secondary">Manage Packages →</Button>
+              </Link>
+            </div>
             <Table
               rows={assignmentsQuery.data?.assignments ?? []}
               emptyText="No package rates assigned yet."
               columns={[
                 { key: 'pkg', header: 'Package', render: (a) => `${a.packageName} (${a.packageCode})` },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  render: (a) => {
+                    const ended = Boolean(a.effectiveTo && new Date(a.effectiveTo) <= new Date());
+                    return <Badge tone={ended ? 'neutral' : 'success'}>{ended ? 'Ended' : 'Active'}</Badge>;
+                  },
+                },
                 { key: 'ws', header: 'Cost Price', render: (a) => formatMinor(a.wholesaleMinor, a.currency) },
                 { key: 'ret', header: 'Selling Price', render: (a) => (a.resellerRetailMinor ? formatMinor(a.resellerRetailMinor, a.currency) : '—') },
                 {
@@ -850,6 +928,47 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 },
                 { key: 'eff', header: 'Dates', render: (a) => `${new Date(a.effectiveFrom).toLocaleDateString()}${a.effectiveTo ? ` → ${new Date(a.effectiveTo).toLocaleDateString()}` : ''}` },
                 { key: 'reason', header: 'Note', render: (a) => a.reason ?? '—' },
+                ...(canAssign
+                  ? [
+                      {
+                        key: 'actions',
+                        header: 'Actions',
+                        render: (a: NonNullable<typeof assignmentsQuery.data>['assignments'][number]) => {
+                          const ended = Boolean(a.effectiveTo && new Date(a.effectiveTo) <= new Date());
+                          return (
+                            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  setEditRate({
+                                    id: a.id,
+                                    packageName: `${a.packageName} (${a.packageCode})`,
+                                    currency: a.currency,
+                                    wholesale: formatMinor(a.wholesaleMinor).replace(/,/g, ''),
+                                    retail: a.resellerRetailMinor ? formatMinor(a.resellerRetailMinor).replace(/,/g, '') : '',
+                                    effectiveTo: a.effectiveTo ? a.effectiveTo.slice(0, 10) : '',
+                                    reason: a.reason ?? '',
+                                  })
+                                }
+                              >
+                                Edit
+                              </Button>
+                              {!ended ? (
+                                <Button type="button" size="sm" variant="ghost" onClick={() => void handleStopRate(a.id, a.packageName)}>
+                                  Stop
+                                </Button>
+                              ) : null}
+                              <Button type="button" size="sm" variant="danger" onClick={() => void handleRemoveRate(a.id, a.packageName)}>
+                                Remove
+                              </Button>
+                            </div>
+                          );
+                        },
+                      },
+                    ]
+                  : []),
               ]}
             />
             {canAssign ? (
@@ -1259,6 +1378,55 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             <Button type="submit">Reassign</Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={Boolean(editRate)} title={editRate ? `Edit Package Rate — ${editRate.packageName}` : ''} onClose={() => setEditRate(null)}>
+        {editRate ? (
+          <form onSubmit={(e) => void handleEditRateSubmit(e)}>
+            <Input
+              label={`Cost Price (${editRate.currency}) *`}
+              type="text"
+              inputMode="decimal"
+              required
+              value={editRate.wholesale}
+              onChange={(e) => setEditRate((prev) => (prev ? { ...prev, wholesale: e.target.value } : prev))}
+            />
+            <Input
+              label={`Selling Price (${editRate.currency})`}
+              type="text"
+              inputMode="decimal"
+              placeholder="Optional"
+              value={editRate.retail}
+              onChange={(e) => setEditRate((prev) => (prev ? { ...prev, retail: e.target.value } : prev))}
+            />
+            {(() => {
+              const ws = parseMoneyToMinor(editRate.wholesale);
+              const ret = parseMoneyToMinor(editRate.retail);
+              if (!ws || !ret) return null;
+              const diff = bigIntOrZero(ret) - bigIntOrZero(ws);
+              return (
+                <div style={{ fontSize: 12, marginBottom: 10, color: diff >= 0n ? 'var(--isp-success)' : 'var(--isp-danger)' }}>
+                  Estimated profit per sale: <strong>{formatMinor(diff, editRate.currency)}</strong>
+                </div>
+              );
+            })()}
+            <Input
+              label="End Date (optional)"
+              type="date"
+              value={editRate.effectiveTo}
+              onChange={(e) => setEditRate((prev) => (prev ? { ...prev, effectiveTo: e.target.value } : prev))}
+            />
+            <Input
+              label="Note (optional)"
+              value={editRate.reason}
+              onChange={(e) => setEditRate((prev) => (prev ? { ...prev, reason: e.target.value } : prev))}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+              <Button type="button" variant="ghost" onClick={() => setEditRate(null)}>Cancel</Button>
+              <Button type="submit" disabled={editRateBusy}>{editRateBusy ? 'Saving…' : 'Save Changes'}</Button>
+            </div>
+          </form>
+        ) : null}
       </Modal>
 
       <Modal

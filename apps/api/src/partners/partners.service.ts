@@ -102,6 +102,15 @@ export const assignPartnerPackageSchema = z.object({
   reason: z.string().trim().max(400).nullable().optional(),
 });
 
+export const updatePartnerAssignmentSchema = z
+  .object({
+    wholesaleMinor: z.coerce.bigint().min(0n).optional(),
+    resellerRetailMinor: z.coerce.bigint().min(0n).nullable().optional(),
+    effectiveTo: z.string().datetime({ offset: true }).nullable().optional(),
+    reason: z.string().trim().max(400).nullable().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, 'Provide at least one field to update.');
+
 function toPartnerDto(p: {
   id: string;
   parentPartnerId: string | null;
@@ -972,6 +981,142 @@ export class PartnersService {
           createdAt: created.createdAt.toISOString(),
         },
       };
+    });
+  }
+
+  async updateAssignment(
+    auth: AuthContext,
+    partnerId: string,
+    assignmentId: string,
+    input: z.infer<typeof updatePartnerAssignmentSchema>,
+  ) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot edit rates outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({ where: { id: partnerId, tenantId: auth.tenantId! } });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const existing = await tx.resellerPackageAssignment.findFirst({
+        where: { id: assignmentId, tenantId: auth.tenantId!, resellerRef: partner.id },
+      });
+      if (!existing) throw Errors.notFound('ASSIGNMENT_NOT_FOUND', 'Package rate assignment not found.');
+
+      const nextWholesale = input.wholesaleMinor ?? existing.wholesaleMinor;
+      const nextRetail =
+        input.resellerRetailMinor !== undefined ? input.resellerRetailMinor : existing.resellerRetailMinor;
+
+      if (nextRetail !== null && nextRetail < nextWholesale) {
+        throw Errors.conflict(
+          'RETAIL_BELOW_WHOLESALE',
+          'Selling price cannot be lower than the cost price.',
+        );
+      }
+
+      const nextEffectiveTo =
+        input.effectiveTo !== undefined
+          ? input.effectiveTo
+            ? new Date(input.effectiveTo)
+            : null
+          : existing.effectiveTo;
+
+      if (nextEffectiveTo && nextEffectiveTo <= existing.effectiveFrom) {
+        throw Errors.validation('End date must be after the start date.');
+      }
+
+      if (input.wholesaleMinor !== undefined) {
+        await this.assertChainValidTx(
+          tx,
+          auth.tenantId!,
+          existing.packageId,
+          partner.id,
+          nextWholesale,
+          partner.parentPartnerId,
+          existing.effectiveFrom,
+        );
+      }
+
+      const updated = await tx.resellerPackageAssignment.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.wholesaleMinor !== undefined ? { wholesaleMinor: input.wholesaleMinor } : {}),
+          ...(input.resellerRetailMinor !== undefined ? { resellerRetailMinor: input.resellerRetailMinor } : {}),
+          ...(input.effectiveTo !== undefined ? { effectiveTo: nextEffectiveTo } : {}),
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        },
+      });
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.package_assignment_updated',
+        resourceType: 'reseller_package_assignment',
+        resourceId: updated.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: {
+          partnerId: partner.id,
+          packageId: existing.packageId,
+          wholesaleMinor: updated.wholesaleMinor.toString(),
+          resellerRetailMinor: updated.resellerRetailMinor?.toString() ?? null,
+          effectiveTo: updated.effectiveTo?.toISOString() ?? null,
+        },
+      });
+
+      return {
+        data: {
+          id: updated.id,
+          packageId: updated.packageId,
+          wholesaleMinor: updated.wholesaleMinor.toString(),
+          resellerRetailMinor: updated.resellerRetailMinor?.toString() ?? null,
+          currency: updated.currency,
+          effectiveFrom: updated.effectiveFrom.toISOString(),
+          effectiveTo: updated.effectiveTo?.toISOString() ?? null,
+          reason: updated.reason,
+        },
+      };
+    });
+  }
+
+  async removeAssignment(auth: AuthContext, partnerId: string, assignmentId: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot remove rates outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({ where: { id: partnerId, tenantId: auth.tenantId! } });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const existing = await tx.resellerPackageAssignment.findFirst({
+        where: { id: assignmentId, tenantId: auth.tenantId!, resellerRef: partner.id },
+        include: { package: { select: { name: true, code: true } } },
+      });
+      if (!existing) throw Errors.notFound('ASSIGNMENT_NOT_FOUND', 'Package rate assignment not found.');
+
+      await tx.resellerPackageAssignment.delete({ where: { id: existing.id } });
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.package_assignment_deleted',
+        resourceType: 'reseller_package_assignment',
+        resourceId: existing.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: {
+          partnerId: partner.id,
+          packageId: existing.packageId,
+          packageName: existing.package.name,
+          wholesaleMinor: existing.wholesaleMinor.toString(),
+        },
+      });
+
+      return { data: { deleted: true, id: existing.id } };
     });
   }
 
