@@ -109,8 +109,8 @@ function PartnersOverviewContent({
           <Link href="/partners/tree">
             <Button type="button" size="sm" variant="secondary">Hierarchy Tree</Button>
           </Link>
-          <Link href="/wallets">
-            <Button type="button" size="sm" variant="secondary">Wallets</Button>
+          <Link href="/ledger">
+            <Button type="button" size="sm" variant="secondary">Ledger Reports</Button>
           </Link>
         </div>
       </div>

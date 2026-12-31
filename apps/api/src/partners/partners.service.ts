@@ -232,18 +232,32 @@ export class PartnersService {
           wallet: true,
           parent: { select: { id: true, name: true, code: true, tier: true } },
           children: {
-            select: { id: true, name: true, code: true, tier: true, status: true },
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              tier: true,
+              status: true,
+              wallet: { select: { currency: true, availableBalanceMinor: true, iouBalanceMinor: true } },
+            },
             orderBy: [{ tier: 'asc' }, { name: 'asc' }],
           },
         },
       });
       if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
-      const [subscriberCount, taxModeRow, overrideRow, branch, membership] = await Promise.all([
+      const [subscriberCount, assignmentCount, taxModeRow, overrideRow, branch, membership] = await Promise.all([
         tx.subscriber.count({
           where: {
             tenantId: auth.tenantId!,
             partnerRef: partner.id,
             ...(auth.branchId ? { branchId: auth.branchId } : {}),
+          },
+        }),
+        tx.resellerPackageAssignment.count({
+          where: {
+            tenantId: auth.tenantId!,
+            resellerRef: partner.id,
+            OR: [{ effectiveTo: null }, { effectiveTo: { gt: new Date() } }],
           },
         }),
         tx.setting.findUnique({
@@ -271,8 +285,22 @@ export class PartnersService {
           branch,
           membership: membership ? { id: membership.id, name: membership.user.name, email: membership.user.email } : null,
           parent: partner.parent,
-          children: partner.children,
+          children: partner.children.map((c) => ({
+            id: c.id,
+            name: c.name,
+            code: c.code,
+            tier: c.tier,
+            status: c.status,
+            wallet: c.wallet
+              ? {
+                  currency: c.wallet.currency,
+                  availableBalanceMinor: c.wallet.availableBalanceMinor.toString(),
+                  iouBalanceMinor: c.wallet.iouBalanceMinor.toString(),
+                }
+              : null,
+          })),
           subscriberCount,
+          assignmentCount,
           taxMode,
           hasTaxOverride: Boolean(overrideRow),
           wallet: partner.wallet

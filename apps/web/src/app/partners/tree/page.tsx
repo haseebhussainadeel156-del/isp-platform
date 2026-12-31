@@ -79,7 +79,7 @@ function TreeContent() {
           <Link href="/partners/franchises"><Button type="button" size="sm" variant="secondary">Franchises</Button></Link>
           <Link href="/partners/dealers"><Button type="button" size="sm" variant="secondary">Dealers</Button></Link>
           <Link href="/partners/sub-dealers"><Button type="button" size="sm" variant="secondary">Sub-Dealers</Button></Link>
-          <Link href="/wallets"><Button type="button" size="sm" variant="secondary">Wallets</Button></Link>
+          <Link href="/ledger"><Button type="button" size="sm" variant="secondary">Ledger Reports</Button></Link>
         </div>
       </div>
 

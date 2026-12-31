@@ -16,10 +16,18 @@ interface PartnerProfile extends PartnerFormData {
   createdAt: string;
   updatedAt: string;
   subscriberCount: number;
+  assignmentCount?: number;
   taxMode: 'TENANT_ONLY' | 'PARTNER_OVERRIDE';
   hasTaxOverride: boolean;
   parent: { id: string; name: string; code: string; tier: string } | null;
-  children: Array<{ id: string; name: string; code: string; tier: string; status: string }>;
+  children: Array<{
+    id: string;
+    name: string;
+    code: string;
+    tier: string;
+    status: string;
+    wallet?: { currency: string; availableBalanceMinor: string; iouBalanceMinor: string } | null;
+  }>;
   wallet: {
     id: string;
     currency: string;
@@ -176,6 +184,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const [walletDesc, setWalletDesc] = React.useState('');
   const [creditKind, setCreditKind] = React.useState<'PROMO' | 'LOAN'>('PROMO');
   const [transferToId, setTransferToId] = React.useState('');
+  const [walletTypeFilter, setWalletTypeFilter] = React.useState('ALL');
 
   // Tax override form
   const [taxReg, setTaxReg] = React.useState('');
@@ -205,8 +214,10 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const p = profileQuery.data;
   const children = p.children ?? [];
   const subscriberCount = p.subscriberCount ?? 0;
+  const assignmentCount = p.assignmentCount ?? 0;
   const childTier = p.tier === 'FRANCHISE' ? 'DEALER' : p.tier === 'DEALER' ? 'SUB_DEALER' : null;
   const effectiveCurrency = p.wallet?.currency ?? tenantCurrency;
+  const hasIou = Boolean(p.wallet && p.wallet.iouBalanceMinor !== '0');
 
   async function handleCreateChild(e: React.FormEvent) {
     e.preventDefault();
@@ -345,29 +356,98 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               <strong>{children.length}</strong> · Subscribers: <strong>{subscriberCount}</strong>
             </div>
           </div>
-          {canUpdate ? (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <Button type="button" size="sm" onClick={() => setEditModalOpen(true)}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {p.tier === 'FRANCHISE' && canTopup ? (
+              <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>
+                Deposit
+              </Button>
+            ) : null}
+            {p.tier === 'FRANCHISE' && canAdjust ? (
+              <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>
+                Credit
+              </Button>
+            ) : null}
+            {p.tier !== 'SUB_DEALER' && canAdjust ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setTransferToId('');
+                  setWalletAction('transfer');
+                }}
+              >
+                {p.tier === 'FRANCHISE' ? 'Transfer to Dealer' : 'Transfer to Sub-Dealer'}
+              </Button>
+            ) : null}
+            {canWithdraw ? (
+              <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>
+                {p.tier === 'FRANCHISE' ? 'Payout to ISP' : 'Return Up'}
+              </Button>
+            ) : null}
+            {canUpdate ? (
+              <Button type="button" size="sm" variant="secondary" onClick={() => setEditModalOpen(true)}>
                 Edit Partner
               </Button>
-              {p.tier !== 'FRANCHISE' ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    setReassignParentId(p.parentPartnerId ?? '');
-                    setReassignReason('');
-                    setReassignOpen(true);
-                  }}
-                >
-                  Reassign Parent
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
+            ) : null}
+            {canUpdate && p.tier !== 'FRANCHISE' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setReassignParentId(p.parentPartnerId ?? '');
+                  setReassignReason('');
+                  setReassignOpen(true);
+                }}
+              >
+                Reassign Parent
+              </Button>
+            ) : null}
+          </div>
         </div>
       </Card>
+
+      {/* Always-visible KPI Strip */}
+      <div className="isp-grid" style={{ marginTop: 14 }}>
+        <Card>
+          <div className="isp-detail-label">Wallet Available</div>
+          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
+            {p.wallet ? `${p.wallet.currency} ${p.wallet.availableBalanceMinor}` : '—'}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>
+            Pending (2h): {p.wallet?.pendingBalanceMinor ?? '0'} · Held: {p.wallet?.heldBalanceMinor ?? '0'}
+          </div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">IOU Balance</div>
+          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: hasIou ? 'var(--isp-danger)' : undefined }}>
+            {p.wallet ? `${p.wallet.currency} ${p.wallet.iouBalanceMinor}` : '0'}
+          </div>
+          <div style={{ fontSize: 12, color: hasIou ? 'var(--isp-danger)' : 'var(--isp-muted)', marginTop: 2 }}>
+            {hasIou
+              ? 'Withdrawals blocked until repaid'
+              : `Cap: ${p.wallet?.iouCapMinor && p.wallet.iouCapMinor !== '0' ? p.wallet.iouCapMinor : 'Uncapped'}`}
+          </div>
+        </Card>
+        {childTier ? (
+          <Card>
+            <div className="isp-detail-label">Direct {tierLabel(childTier)}s</div>
+            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{children.length}</div>
+            <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>Downline partners</div>
+          </Card>
+        ) : null}
+        <Card>
+          <div className="isp-detail-label">Direct Subscribers</div>
+          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{subscriberCount}</div>
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>Assigned customers</div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">Active Package Rates</div>
+          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{assignmentCount}</div>
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>Assigned packages</div>
+        </Card>
+      </div>
 
       <div style={{ marginTop: 14 }}>
         <Tabs
@@ -543,7 +623,37 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               },
               { key: 'code', header: 'Code', render: (c) => c.code },
               { key: 'tier', header: 'Tier', render: (c) => <Badge tone="info">{tierLabel(c.tier)}</Badge> },
+              {
+                key: 'wallet',
+                header: 'Wallet Available',
+                render: (c) =>
+                  c.wallet ? (
+                    <strong>
+                      {c.wallet.currency} {c.wallet.availableBalanceMinor}
+                    </strong>
+                  ) : (
+                    '—'
+                  ),
+              },
               { key: 'status', header: 'Status', render: (c) => <Badge tone={c.status === 'ACTIVE' ? 'success' : 'danger'}>{c.status}</Badge> },
+              {
+                key: 'act',
+                header: '',
+                render: (c) =>
+                  canAdjust ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setTransferToId(c.id);
+                        setWalletAction('transfer');
+                      }}
+                    >
+                      Transfer
+                    </Button>
+                  ) : null,
+              },
             ]}
           />
         </div>
@@ -632,6 +742,15 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           <LoadingState />
         ) : (
           <div style={{ display: 'grid', gap: 12 }}>
+            <div className="isp-info-box" style={{ marginBottom: 0 }}>
+              <strong>Strict Cascade:</strong>{' '}
+              {p.tier === 'FRANCHISE'
+                ? 'Franchises receive direct ISP deposits/credits, transfer downward to Dealers, and withdraw payouts back to the ISP.'
+                : p.tier === 'DEALER'
+                  ? 'Dealers are funded by their parent Franchise, transfer downward to Sub-Dealers, and withdraw upward to their Franchise.'
+                  : 'Sub-Dealers are funded by their parent Dealer and withdraw upward to their Dealer.'}{' '}
+              For ISP-wide accounting history, view <Link href="/ledger" style={{ fontWeight: 600 }}>Ledger Reports</Link>.
+            </div>
             <Card>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 13 }}>
@@ -644,20 +763,46 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {p.tier === 'FRANCHISE' && canTopup ? <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Deposit</Button> : null}
                   {p.tier === 'FRANCHISE' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>Admin Credit</Button> : null}
-                  {p.tier !== 'SUB_DEALER' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('transfer')}>{p.tier === 'FRANCHISE' ? 'Transfer to Dealer' : 'Transfer to Sub-Dealer'}</Button> : null}
-                  {canWithdraw ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>{p.tier === 'FRANCHISE' ? 'Withdraw to ISP' : 'Withdraw to Parent'}</Button> : null}
+                  {p.tier !== 'SUB_DEALER' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => { setTransferToId(''); setWalletAction('transfer'); }}>{p.tier === 'FRANCHISE' ? 'Transfer to Dealer' : 'Transfer to Sub-Dealer'}</Button> : null}
+                  {canWithdraw ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>{p.tier === 'FRANCHISE' ? 'Payout to ISP' : 'Return Up'}</Button> : null}
                 </div>
               </div>
             </Card>
-            {(walletQuery.data.lines ?? []).length === 0 ? (
-              <EmptyState message="No wallet journal lines yet." />
+            <div style={{ maxWidth: 260 }}>
+              <Select
+                label="Filter Transactions"
+                value={walletTypeFilter}
+                onChange={(e) => setWalletTypeFilter(e.target.value)}
+                options={[
+                  { value: 'ALL', label: 'All Types' },
+                  { value: 'DEPOSIT', label: 'Deposits' },
+                  { value: 'TRANSFER', label: 'Transfers / Upward Returns' },
+                  { value: 'ADJUSTMENT', label: 'Credits & Payouts' },
+                  { value: 'ACTIVATION_DEBIT', label: 'Activation Debits' },
+                  { value: 'MARGIN_PENDING', label: 'Margin Pending (2h)' },
+                  { value: 'MARGIN_RELEASE', label: 'Margin Released' },
+                  { value: 'REVERSAL', label: 'Reversals' },
+                  { value: 'IOU_REPAYMENT', label: 'IOU Repayments' },
+                ]}
+              />
+            </div>
+            {(walletQuery.data.lines ?? []).filter((l) => walletTypeFilter === 'ALL' || l.lineType === walletTypeFilter).length === 0 ? (
+              <EmptyState message="No wallet journal lines match this filter." />
             ) : (
               <Table
-                rows={walletQuery.data.lines ?? []}
+                rows={(walletQuery.data.lines ?? []).filter((l) => walletTypeFilter === 'ALL' || l.lineType === walletTypeFilter)}
                 columns={[
                   { key: 'time', header: 'Date', render: (l) => new Date(l.createdAt).toLocaleString() },
                   { key: 'type', header: 'Type', render: (l) => <Badge tone="info">{l.lineType}</Badge> },
-                  { key: 'amt', header: 'Amount (minor)', render: (l) => l.amountMinor },
+                  {
+                    key: 'amt',
+                    header: 'Amount (minor)',
+                    render: (l) => (
+                      <strong style={{ color: l.amountMinor.startsWith('-') ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
+                        {l.amountMinor}
+                      </strong>
+                    ),
+                  },
                   { key: 'desc', header: 'Description', render: (l) => l.description ?? '—' },
                 ]}
               />

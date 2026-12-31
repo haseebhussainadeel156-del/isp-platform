@@ -172,9 +172,9 @@ function PartnerTierListContent({
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--isp-muted)' }}>{subtitle}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Link href="/wallets">
+          <Link href="/ledger">
             <Button type="button" size="sm" variant="secondary">
-              All Wallets
+              Ledger Reports
             </Button>
           </Link>
           {canCreate ? (

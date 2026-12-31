@@ -19,7 +19,7 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   const [partnersExpanded, setPartnersExpanded] = React.useState(false);
 
   React.useEffect(() => {
-    if (pathname === '/partners' || pathname.startsWith('/partners/') || pathname === '/wallets') {
+    if (pathname === '/partners' || pathname.startsWith('/partners/')) {
       setPartnersExpanded(true);
     }
   }, [pathname]);
@@ -81,7 +81,6 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
         { href: '/partners/dealers', label: 'Dealers' },
         { href: '/partners/sub-dealers', label: 'Sub-Dealers' },
         { href: '/partners/tree', label: 'Hierarchy Tree' },
-        { href: '/wallets', label: 'Wallets' },
       ],
     },
     { href: '/billing', label: t.nav.billing, show: inTenant && perms.has('billing.invoice.read') },
