@@ -19,6 +19,7 @@ export const recordPaymentSchema = z.object({
   currency: z.string().trim().regex(/^[A-Z]{3}$/).default('USD'),
   idempotencyKey: z.string().trim().min(4).max(160),
   payerName: z.string().trim().max(120).nullable().optional(),
+  collectorUserId: z.string().uuid().optional(),
   reference: z.string().trim().max(120).nullable().optional(),
   evidenceFileId: z.string().uuid().nullable().optional(),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -277,6 +278,24 @@ export class PaymentsService {
         actorUserId: auth.userId,
       });
 
+      let effectiveCollectorUserId = auth.userId;
+      if (input.collectorUserId && input.collectorUserId !== auth.userId) {
+        if (!auth.isPlatformOwner && !auth.permissions.includes('identity.user.read')) {
+          throw Errors.forbidden(
+            'COLLECTOR_ASSIGN_FORBIDDEN',
+            'You can only record payments under your own name.',
+          );
+        }
+        const collectorMembership = await tx.userMembership.findFirst({
+          where: { tenantId: auth.tenantId!, userId: input.collectorUserId, status: 'ACTIVE' },
+          select: { userId: true },
+        });
+        if (!collectorMembership) {
+          throw Errors.notFound('COLLECTOR_NOT_FOUND', 'Selected staff member was not found.');
+        }
+        effectiveCollectorUserId = collectorMembership.userId;
+      }
+
       const payment = await tx.payment.create({
         data: {
           tenantId: auth.tenantId!,
@@ -288,7 +307,7 @@ export class PaymentsService {
           amountMinor: input.amountMinor,
           currency: input.currency,
           payerName: input.payerName ?? sub.displayName,
-          collectorUserId: auth.userId,
+          collectorUserId: effectiveCollectorUserId,
           reference: input.reference ?? null,
           evidenceFileId: input.evidenceFileId ?? null,
           status: 'SUCCEEDED',
@@ -340,7 +359,7 @@ export class PaymentsService {
           data: {
             tenantId: auth.tenantId!,
             paymentId: payment.id,
-            collectorUserId: auth.userId,
+            collectorUserId: effectiveCollectorUserId,
             amountMinor: input.amountMinor,
             currency: input.currency,
             status: 'PENDING_HANDOVER',

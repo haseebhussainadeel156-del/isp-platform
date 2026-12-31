@@ -150,10 +150,11 @@ function formatAddr(a?: AddressObj | null): string {
   return parts.length > 0 ? parts.join(', ') : '—';
 }
 
-function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
+function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<string>; currentUserId: string }) {
   const router = useRouter();
   const qc = useQueryClient();
   const toast = useToast();
+  const canAssignCollector = perms.has('identity.user.read');
   const [tab, setTab] = React.useState('overview');
   const [noteBody, setNoteBody] = React.useState('');
 
@@ -201,7 +202,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const [activatePayStatus, setActivatePayStatus] = React.useState<'PAID' | 'TRUST'>('PAID');
   const [actPayMethod, setActPayMethod] = React.useState<'CASH' | 'BANK_MANUAL'>('CASH');
   const [actPayAmount, setActPayAmount] = React.useState('');
-  const [actPayReceivedBy, setActPayReceivedBy] = React.useState('');
+  const [actPayReceivedBy, setActPayReceivedBy] = React.useState(currentUserId);
   const [actPayRef, setActPayRef] = React.useState('');
   const [prorationPreview, setProrationPreview] = React.useState<{
     periodStart: string;
@@ -234,7 +235,15 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const [payAmount, setPayAmount] = React.useState('');
   const [payStrategy, setPayStrategy] = React.useState<'OLDEST_FIRST' | 'SPREAD' | 'FUND_NEW_ACTIVATION'>('OLDEST_FIRST');
   const [payPayer, setPayPayer] = React.useState('');
+  const [payCollectorId, setPayCollectorId] = React.useState(currentUserId);
   const [payRef, setPayRef] = React.useState('');
+
+  const staffQuery = useQuery({
+    queryKey: ['staff', 'for-collector'],
+    enabled: canAssignCollector && (Boolean(activateTargetId) || payOpen),
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ userId: string; name: string; status: string }> }>('/staff')).data,
+  });
 
   const query = useQuery({
     queryKey: ['subscribers', 'profile', id],
@@ -533,7 +542,8 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           currency: prorationPreview?.currency ?? tenantCurrency,
           allocationStrategy: 'SPECIFIC',
           allocations: [{ invoiceId: res.invoiceId, amountMinor: payMinor }],
-          payerName: actPayReceivedBy.trim() ? `Received by: ${actPayReceivedBy.trim()}` : p.header.displayName,
+          payerName: p.header.displayName,
+          ...(canAssignCollector && actPayReceivedBy ? { collectorUserId: actPayReceivedBy } : {}),
           reference: actPayRef.trim() || null,
           idempotencyKey: `actpay:${res.invoiceId}:${Date.now()}`,
         });
@@ -630,6 +640,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         currency: tenantCurrency,
         allocationStrategy: payStrategy,
         payerName: payPayer.trim() || null,
+        ...(canAssignCollector && payCollectorId ? { collectorUserId: payCollectorId } : {}),
         reference: payRef.trim() || null,
         idempotencyKey: `pay:${id}:${Date.now()}`,
       });
@@ -853,22 +864,6 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             {perms.has('subscriber.service.activate') ? (
               <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
                 + Add Service
-              </Button>
-            ) : null}
-            {perms.has('subscriber.service.activate') ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setTrustPartnerId(p.header.partnerRef ?? '');
-                  setTrustPkgId(p.services[0]?.packageId ?? '');
-                  const raw = p.services[0]?.agreedMonthlyMinor;
-                  setTrustRetailMinor(raw && raw !== '0' ? formatMinor(raw).replace(/,/g, '') : '');
-                  setTrustOpen(true);
-                }}
-              >
-                Activate from Partner Wallet
               </Button>
             ) : null}
           </div>
@@ -1378,13 +1373,22 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                   ]}
                 />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <Input
-                  label="Who Received It"
-                  placeholder="e.g. Ali (staff name)"
-                  value={actPayReceivedBy}
-                  onChange={(e) => setActPayReceivedBy(e.target.value)}
-                />
+              <div style={{ display: 'grid', gridTemplateColumns: canAssignCollector ? '1fr 1fr' : '1fr', gap: 8 }}>
+                {canAssignCollector ? (
+                  <Select
+                    label="Who Received It"
+                    value={actPayReceivedBy}
+                    onChange={(e) => setActPayReceivedBy(e.target.value)}
+                    options={[
+                      ...(staffQuery.data ?? [])
+                        .filter((s) => s.status === 'ACTIVE')
+                        .map((s) => ({
+                          value: s.userId,
+                          label: s.userId === currentUserId ? `${s.name} (You)` : s.name,
+                        })),
+                    ]}
+                  />
+                ) : null}
                 <Input
                   label="Reference / Slip # (optional)"
                   placeholder="e.g. Slip 1234"
@@ -1663,6 +1667,21 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             <Input label="Payer Name" value={payPayer} onChange={(e) => setPayPayer(e.target.value)} />
             <Input label="Reference / Slip #" value={payRef} onChange={(e) => setPayRef(e.target.value)} />
           </div>
+          {canAssignCollector ? (
+            <Select
+              label="Who Received It"
+              value={payCollectorId}
+              onChange={(e) => setPayCollectorId(e.target.value)}
+              options={[
+                ...(staffQuery.data ?? [])
+                  .filter((s) => s.status === 'ACTIVE')
+                  .map((s) => ({
+                    value: s.userId,
+                    label: s.userId === currentUserId ? `${s.name} (You)` : s.name,
+                  })),
+              ]}
+            />
+          ) : null}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setPayOpen(false)}>Cancel</Button>
             <Button type="submit">Record Payment</Button>
@@ -1675,5 +1694,15 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
 
 export default function SubscriberProfilePage() {
   const params = useParams<{ id: string }>();
-  return <AppShell>{(me) => <ProfileContent id={params.id} perms={new Set(me.permissions)} />}</AppShell>;
+  return (
+    <AppShell>
+      {(me) => (
+        <ProfileContent
+          id={params.id}
+          perms={new Set(me.permissions)}
+          currentUserId={me.user.id}
+        />
+      )}
+    </AppShell>
+  );
 }

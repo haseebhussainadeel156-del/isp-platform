@@ -1481,6 +1481,47 @@ export class SubscribersService {
         ? 'ACTIVE'
         : (svc.status as ServiceLifecycleState);
 
+      // Always deduct partner wholesale cost from the partner's wallet on activation (both Paid & Unpaid/Trust).
+      let walletDebitedMinor = 0n;
+      if (!holdForPayment && svc.subscriber.partnerRef && proration.walletDeductionMinor > 0n) {
+        const walletRows = await tx.$queryRaw<
+          Array<{ id: string; currency: string; available_balance_minor: bigint }>
+        >`SELECT id, currency, available_balance_minor
+          FROM "partner_wallets"
+          WHERE "tenant_id" = ${auth.tenantId!}::uuid AND "partner_id" = ${svc.subscriber.partnerRef}::uuid
+          FOR UPDATE`;
+        const partnerWallet = walletRows[0];
+        if (!partnerWallet) {
+          throw Errors.notFound('WALLET_NOT_FOUND', 'Partner wallet was not found.');
+        }
+        if (partnerWallet.available_balance_minor < proration.walletDeductionMinor) {
+          throw Errors.conflict(
+            'INSUFFICIENT_WALLET_BALANCE',
+            'Partner wallet does not have enough balance to activate this customer. Please add money to the partner wallet first.',
+          );
+        }
+        await tx.partnerWallet.update({
+          where: { id: partnerWallet.id },
+          data: {
+            availableBalanceMinor: { decrement: proration.walletDeductionMinor },
+            version: { increment: 1 },
+          },
+        });
+        await tx.walletJournalLine.create({
+          data: {
+            tenantId: auth.tenantId!,
+            walletId: partnerWallet.id,
+            entryGroupId: createdInvoice?.id ?? svc.id,
+            lineType: 'WHOLESALE_DEBIT',
+            amountMinor: -proration.walletDeductionMinor,
+            currency: partnerWallet.currency,
+            sourceEventKey: `actwd:${svc.id}:${startAt.getTime()}`,
+            description: `${isTrust ? 'Trust activation' : 'Activation'}: ${svc.username} (${effectiveDays}d)`,
+          },
+        });
+        walletDebitedMinor = proration.walletDeductionMinor;
+      }
+
       const updated = await tx.subscriberService.update({
         where: { id: svc.id },
         data: {
@@ -1552,6 +1593,7 @@ export class SubscribersService {
           invoiceId: createdInvoice?.id ?? null,
           priceLayer,
           suggestedCustomerMinor: proration.suggestedCustomerMinor.toString(),
+          walletDebitedMinor: walletDebitedMinor.toString(),
           heldForPayment: holdForPayment,
         },
       });

@@ -74,14 +74,13 @@ function RolesContent() {
           loading={permsQuery.isLoading}
           rows={(permsQuery.data ?? []).map((p) => ({ ...p, id: p.code }))}
           columns={[
-            { key: 'family', header: 'Family', render: (p) => <Badge tone="neutral">{p.family}</Badge> },
-            { key: 'label', header: 'Permission', render: (p) => <strong>{p.label}</strong> },
-            { key: 'code', header: 'Code', render: (p) => <code>{p.code}</code> },
+            { key: 'family', header: 'Section', render: (p) => <Badge tone="neutral">{p.family}</Badge> },
+            { key: 'label', header: 'What it allows', render: (p) => <strong>{p.label}</strong> },
             {
               key: 'ceiling',
-              header: 'Delegable',
+              header: 'Can you give it?',
               render: (p) =>
-                p.assignable ? <Badge tone="success">Assignable</Badge> : <Badge tone="danger">Exceeds ceiling</Badge>,
+                p.assignable ? <Badge tone="success">Yes</Badge> : <Badge tone="danger">Not available</Badge>,
             },
           ]}
         />
