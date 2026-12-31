@@ -165,10 +165,13 @@ export const accountTransitionSchema = z.object({
 
 export const activateServiceSchema = z.object({
   startAtIso: z.string().datetime({ offset: true }).optional(),
+  endAtIso: z.string().datetime({ offset: true }).optional(),
   days: z.number().int().min(1).max(365).default(30),
   invoiceBehavior: z
     .enum(['NONE_PHASE_2', 'DRAFT_INVOICE_PHASE_3', 'PAID_REQUIRED_PHASE_3'])
     .default('NONE_PHASE_2'),
+  isTrust: z.boolean().optional(),
+  issueInvoice: z.boolean().optional(),
   previewOnly: z.boolean().default(false),
 });
 
@@ -979,6 +982,7 @@ export class SubscribersService {
             invoices: invoices.map((i) => ({
               id: i.id,
               invoiceNumber: i.invoiceNumber,
+              arising: i.arising,
               status: i.status,
               totalAmountMinor: i.totalAmountMinor.toString(),
               currency: i.currency,
@@ -1344,13 +1348,23 @@ export class SubscribersService {
       const startAt = input.startAtIso ? new Date(input.startAtIso) : new Date();
       const startCal = toCalendarDate(startAt, 'UTC');
       const anchor = startCal.day;
-      const endAt =
-        svc.billingCycleType === 'CALENDAR_MONTH'
-          ? (() => {
-              const nextCal = nextRollingAnchorDate(startCal, anchor, 1);
-              return new Date(Date.UTC(nextCal.year, nextCal.month - 1, nextCal.day, startAt.getUTCHours(), startAt.getUTCMinutes()));
-            })()
-          : customDaysExpiry(startAt, input.days);
+      let endAt: Date;
+      let effectiveDays = input.days;
+      if (input.endAtIso) {
+        endAt = new Date(input.endAtIso);
+        if (endAt <= startAt) {
+          throw Errors.validation('Custom expiry date & time must be in the future.');
+        }
+        effectiveDays = Math.min(365, Math.max(1, Math.ceil((endAt.getTime() - startAt.getTime()) / 86_400_000)));
+      } else {
+        endAt =
+          svc.billingCycleType === 'CALENDAR_MONTH'
+            ? (() => {
+                const nextCal = nextRollingAnchorDate(startCal, anchor, 1);
+                return new Date(Date.UTC(nextCal.year, nextCal.month - 1, nextCal.day, startAt.getUTCHours(), startAt.getUTCMinutes()));
+              })()
+            : customDaysExpiry(startAt, input.days);
+      }
 
       const [resellerAssign, customerAgreement, settingRows] = await Promise.all([
         svc.subscriber.partnerRef
@@ -1414,7 +1428,7 @@ export class SubscribersService {
           ? 'RESELLER_RETAIL'
           : 'SERVICE_STANDARD';
       const wholesaleMonthly = resellerAssign?.wholesaleMinor ?? 0n;
-      const proration = computeProratedActivation(retailMonthly, wholesaleMonthly, input.days, policy);
+      const proration = computeProratedActivation(retailMonthly, wholesaleMonthly, effectiveDays, policy);
 
       if (input.previewOnly) {
         return {
@@ -1423,7 +1437,7 @@ export class SubscribersService {
             serviceId: svc.id,
             periodStart: startAt.toISOString(),
             periodEnd: endAt.toISOString(),
-            days: input.days,
+            days: effectiveDays,
             invoiceBehavior: input.invoiceBehavior,
             currency: svc.currency,
             priceLayer,
@@ -1436,22 +1450,24 @@ export class SubscribersService {
         };
       }
 
-      // Wire real invoiceBehavior (§10.4): PAID_REQUIRED holds provisioning until invoice is paid.
+      // Wire real invoiceBehavior (§10.4): PAID_REQUIRED holds provisioning unless caller marks Trust or Paid (issueInvoice).
       let createdInvoice: { id: string; invoiceNumber: string; status: string } | null = null;
-      const holdForPayment = input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3';
-      if (input.invoiceBehavior === 'DRAFT_INVOICE_PHASE_3' || input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3') {
+      const isTrust = Boolean(input.isTrust);
+      const issueNow = isTrust || Boolean(input.issueInvoice) || input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3';
+      const holdForPayment = !isTrust && !input.issueInvoice && input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3';
+      if (isTrust || input.issueInvoice || input.invoiceBehavior === 'DRAFT_INVOICE_PHASE_3' || input.invoiceBehavior === 'PAID_REQUIRED_PHASE_3') {
         const periodKey = buildPeriodKey(startAt, endAt);
         const inv = await this.billing.createAndOptionallyIssueInvoiceTx(tx, auth, {
           subscriberId,
           partnerId: svc.subscriber.partnerRef ?? null,
           periodKey,
-          arising: 'PAID_RENEWAL',
+          arising: isTrust ? 'TRUST_ACTIVATION' : 'PAID_RENEWAL',
           dueDate: startAt.toISOString().slice(0, 10),
-          notes: `Service activation (${svc.username}, ${input.days}d)`,
-          issueImmediately: holdForPayment,
+          notes: `${isTrust ? 'Trust activation' : 'Service activation'} (${svc.username}, ${effectiveDays}d)`,
+          issueImmediately: issueNow,
           lines: [
             {
-              description: `Service activation: ${svc.username} (${input.days} day(s))`,
+              description: `${isTrust ? 'Trust activation' : 'Service activation'}: ${svc.username} (${effectiveDays} day(s))`,
               quantity: 1,
               unitPriceMinor: proration.suggestedCustomerMinor,
               applicability: 'RECURRING',

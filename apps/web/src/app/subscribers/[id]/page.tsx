@@ -134,7 +134,7 @@ interface ProfileData {
     empty?: boolean;
     message: string;
     openDueMinor?: string;
-    invoices?: Array<{ id: string; invoiceNumber: string; status: string; totalAmountMinor: string; currency: string; dueDate: string }>;
+    invoices?: Array<{ id: string; invoiceNumber: string; arising?: string; status: string; totalAmountMinor: string; currency: string; dueDate: string }>;
     payments?: Array<{ id: string; receiptNumber: string; method: string; amountMinor: string; currency: string; paymentDate: string }>;
   };
   usage: { message: string };
@@ -193,12 +193,16 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   const [editSvcAgreedMinor, setEditSvcAgreedMinor] = React.useState('');
   const [editSvcAutoRenew, setEditSvcAutoRenew] = React.useState(false);
 
-  // Activate / Prorate modal
+  // Activate modal
   const [activateTargetId, setActivateTargetId] = React.useState<string | null>(null);
+  const [activateExpiryMode, setActivateExpiryMode] = React.useState<'default' | 'custom'>('default');
   const [activateDays, setActivateDays] = React.useState('30');
-  const [activateInvoiceBehavior, setActivateInvoiceBehavior] = React.useState<
-    'NONE_PHASE_2' | 'DRAFT_INVOICE_PHASE_3' | 'PAID_REQUIRED_PHASE_3'
-  >('DRAFT_INVOICE_PHASE_3');
+  const [activateCustomExpiry, setActivateCustomExpiry] = React.useState('');
+  const [activatePayStatus, setActivatePayStatus] = React.useState<'PAID' | 'TRUST'>('PAID');
+  const [actPayMethod, setActPayMethod] = React.useState<'CASH' | 'BANK_MANUAL'>('CASH');
+  const [actPayAmount, setActPayAmount] = React.useState('');
+  const [actPayReceivedBy, setActPayReceivedBy] = React.useState('');
+  const [actPayRef, setActPayRef] = React.useState('');
   const [prorationPreview, setProrationPreview] = React.useState<{
     periodStart: string;
     periodEnd: string;
@@ -253,17 +257,40 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       setProrationPreview(null);
       return;
     }
-    const daysNum = Math.min(365, Math.max(1, Number(activateDays) || 30));
+    const payload: Record<string, unknown> = {
+      previewOnly: true,
+      invoiceBehavior: 'DRAFT_INVOICE_PHASE_3',
+    };
+    if (activateExpiryMode === 'custom') {
+      if (!activateCustomExpiry) {
+        setProrationPreview(null);
+        return;
+      }
+      const endDate = new Date(activateCustomExpiry);
+      if (Number.isNaN(endDate.getTime()) || endDate <= new Date()) {
+        setProrationPreview(null);
+        return;
+      }
+      payload.endAtIso = endDate.toISOString();
+    } else {
+      payload.days = Math.min(365, Math.max(1, Number(activateDays) || 30));
+    }
     let cancelled = false;
     setPreviewLoading(true);
     const timer = setTimeout(() => {
       void api
         .post<{ data: NonNullable<typeof prorationPreview> }>(
           `/subscribers/${id}/services/${activateTargetId}/activate`,
-          { days: daysNum, previewOnly: true, invoiceBehavior: activateInvoiceBehavior },
+          payload,
         )
         .then((res) => {
-          if (!cancelled) setProrationPreview(res.data);
+          if (!cancelled) {
+            setProrationPreview(res.data);
+            const suggested = res.data.suggestedCustomerMinor ?? res.data.estimatedProratedMinor;
+            if (suggested && suggested !== '0') {
+              setActPayAmount(formatMinor(suggested).replace(/,/g, ''));
+            }
+          }
         })
         .catch(() => {
           if (!cancelled) setProrationPreview(null);
@@ -276,7 +303,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [id, activateTargetId, activateDays, activateInvoiceBehavior]);
+  }, [id, activateTargetId, activateExpiryMode, activateDays, activateCustomExpiry]);
 
   if (query.isLoading) return <LoadingState message="Loading customer profile…" />;
   if (query.isError || !query.data) return <ErrorState message="Could not load customer profile." onRetry={() => void query.refetch()} />;
@@ -456,23 +483,70 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
   async function handleConfirmActivate(e: React.FormEvent) {
     e.preventDefault();
     if (!activateTargetId) return;
+
+    const payload: Record<string, unknown> = {
+      previewOnly: false,
+      invoiceBehavior: 'DRAFT_INVOICE_PHASE_3',
+      isTrust: activatePayStatus === 'TRUST',
+      issueInvoice: activatePayStatus === 'PAID',
+    };
+
+    if (activateExpiryMode === 'custom') {
+      if (!activateCustomExpiry) {
+        toast.push('Please choose a custom expiry date and time.', 'error');
+        return;
+      }
+      const endDate = new Date(activateCustomExpiry);
+      if (Number.isNaN(endDate.getTime()) || endDate <= new Date()) {
+        toast.push('Custom expiry date and time must be in the future.', 'error');
+        return;
+      }
+      payload.endAtIso = endDate.toISOString();
+    } else {
+      payload.days = Math.min(365, Math.max(1, Number(activateDays) || 30));
+    }
+
+    let payMinor: string | null = null;
+    if (activatePayStatus === 'PAID') {
+      payMinor = parseMoneyToMinor(actPayAmount);
+      if (!payMinor) {
+        toast.push('Please enter the amount received (for example 15.00).', 'error');
+        return;
+      }
+    }
+
     setActivateBusy(true);
     try {
       const res = (
-        await api.post<{ data: { heldForPayment?: boolean; invoiceNumber?: string | null } }>(
+        await api.post<{ data: { invoiceId?: string | null; invoiceNumber?: string | null } }>(
           `/subscribers/${id}/services/${activateTargetId}/activate`,
-          { days: Number(activateDays) || 30, previewOnly: false, invoiceBehavior: activateInvoiceBehavior },
+          payload,
         )
       ).data;
+
+      if (activatePayStatus === 'PAID' && payMinor && res.invoiceId) {
+        await api.post('/payments', {
+          subscriberId: id,
+          partnerId: p.header.partnerRef ?? null,
+          method: actPayMethod,
+          amountMinor: payMinor,
+          currency: prorationPreview?.currency ?? tenantCurrency,
+          allocationStrategy: 'SPECIFIC',
+          allocations: [{ invoiceId: res.invoiceId, amountMinor: payMinor }],
+          payerName: actPayReceivedBy.trim() ? `Received by: ${actPayReceivedBy.trim()}` : p.header.displayName,
+          reference: actPayRef.trim() || null,
+          idempotencyKey: `actpay:${res.invoiceId}:${Date.now()}`,
+        });
+      }
+
       setActivateTargetId(null);
       setProrationPreview(null);
+      setActPayRef('');
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push(
-        res.heldForPayment
-          ? `Bill ${res.invoiceNumber ?? ''} sent — service will start once paid.`
-          : res.invoiceNumber
-            ? `Service started (draft bill ${res.invoiceNumber} created).`
-            : 'Service started.',
+        activatePayStatus === 'TRUST'
+          ? `Activated on Trust (${res.invoiceNumber ?? ''}).`
+          : `Activated and payment recorded (${res.invoiceNumber ?? ''}).`,
         'success',
       );
     } catch (err) {
@@ -952,7 +1026,16 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                 emptyText="No bills yet."
                 columns={[
                   { key: 'num', header: 'Bill #', render: (i) => <strong>{i.invoiceNumber}</strong> },
-                  { key: 'status', header: 'Status', render: (i) => <Badge tone={i.status === 'PAID' ? 'success' : i.status === 'VOID' ? 'neutral' : 'warning'}>{invStatusLabel(i.status)}</Badge> },
+                  {
+                    key: 'status',
+                    header: 'Status',
+                    render: (i) => (
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        <Badge tone={i.status === 'PAID' ? 'success' : i.status === 'VOID' ? 'neutral' : 'warning'}>{invStatusLabel(i.status)}</Badge>
+                        {i.arising === 'TRUST_ACTIVATION' ? <Badge tone="info">Trust</Badge> : null}
+                      </div>
+                    ),
+                  },
                   { key: 'total', header: 'Total', render: (i) => formatMinor(i.totalAmountMinor, i.currency) },
                   { key: 'due', header: 'Due Date', render: (i) => new Date(i.dueDate).toLocaleDateString() },
                 ]}
@@ -1123,53 +1206,81 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         </form>
       </Modal>
 
-      {/* Activate Service Modal — smooth auto-preview */}
-      <Modal open={Boolean(activateTargetId)} title="Activate Service" onClose={() => setActivateTargetId(null)}>
+      {/* Activate Service Modal — default or custom expiry date+time, Paid or Unpaid (Trust) */}
+      <Modal open={Boolean(activateTargetId)} title="Activate Customer" onClose={() => setActivateTargetId(null)}>
         <form onSubmit={(e) => void handleConfirmActivate(e)}>
           <div className="isp-field">
-            <span className="isp-label">How long?</span>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {[
-                { days: '7', label: '7d' },
-                { days: '15', label: '15d' },
-                { days: '30', label: '1 Mo (30d)' },
-                { days: '90', label: '3 Mo (90d)' },
-                { days: '180', label: '6 Mo (180d)' },
-                { days: '365', label: '1 Yr (365d)' },
-              ].map((pr) => (
-                <Button
-                  key={pr.days}
-                  type="button"
-                  size="sm"
-                  variant={activateDays === pr.days ? 'primary' : 'secondary'}
-                  onClick={() => setActivateDays(pr.days)}
-                >
-                  {pr.label}
-                </Button>
-              ))}
+            <span className="isp-label">Expiry</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button
+                type="button"
+                size="sm"
+                variant={activateExpiryMode === 'default' ? 'primary' : 'secondary'}
+                onClick={() => setActivateExpiryMode('default')}
+              >
+                Default Period
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={activateExpiryMode === 'custom' ? 'primary' : 'secondary'}
+                onClick={() => {
+                  setActivateExpiryMode('custom');
+                  if (!activateCustomExpiry) {
+                    const d = new Date(Date.now() + 30 * 86_400_000);
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    setActivateCustomExpiry(
+                      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+                    );
+                  }
+                }}
+              >
+                Custom Expiry Date &amp; Time
+              </Button>
             </div>
           </div>
 
-          <Input
-            label="Days (1–365)"
-            type="number"
-            min={1}
-            max={365}
-            required
-            value={activateDays}
-            onChange={(e) => setActivateDays(e.target.value)}
-          />
-
-          <Select
-            label="Billing option"
-            value={activateInvoiceBehavior}
-            onChange={(e) => setActivateInvoiceBehavior(e.target.value as typeof activateInvoiceBehavior)}
-            options={[
-              { value: 'DRAFT_INVOICE_PHASE_3', label: 'Create draft bill & start service' },
-              { value: 'PAID_REQUIRED_PHASE_3', label: 'Send bill & wait until paid' },
-              { value: 'NONE_PHASE_2', label: 'Start service without a bill' },
-            ]}
-          />
+          {activateExpiryMode === 'default' ? (
+            <>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                {[
+                  { days: '7', label: '7d' },
+                  { days: '15', label: '15d' },
+                  { days: '30', label: '1 Mo (30d)' },
+                  { days: '90', label: '3 Mo (90d)' },
+                  { days: '180', label: '6 Mo (180d)' },
+                  { days: '365', label: '1 Yr (365d)' },
+                ].map((pr) => (
+                  <Button
+                    key={pr.days}
+                    type="button"
+                    size="sm"
+                    variant={activateDays === pr.days ? 'primary' : 'secondary'}
+                    onClick={() => setActivateDays(pr.days)}
+                  >
+                    {pr.label}
+                  </Button>
+                ))}
+              </div>
+              <Input
+                label="Days (1–365)"
+                type="number"
+                min={1}
+                max={365}
+                required
+                value={activateDays}
+                onChange={(e) => setActivateDays(e.target.value)}
+              />
+            </>
+          ) : (
+            <Input
+              label="Custom Expiry Date & Time *"
+              type="datetime-local"
+              required
+              value={activateCustomExpiry}
+              onChange={(e) => setActivateCustomExpiry(e.target.value)}
+            />
+          )}
 
           <div
             style={{
@@ -1184,11 +1295,9 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               <span style={{ color: 'var(--isp-text-muted)' }}>Calculating price…</span>
             ) : prorationPreview ? (
               <div style={{ display: 'grid', gap: 6 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--isp-text-muted)' }}>Active dates</span>
-                  <strong>
-                    {prorationPreview.periodStart.slice(0, 10)} → {prorationPreview.periodEnd.slice(0, 10)}
-                  </strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ color: 'var(--isp-text-muted)' }}>Expires</span>
+                  <strong>{new Date(prorationPreview.periodEnd).toLocaleString()}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--isp-text-muted)' }}>Customer price</span>
@@ -1207,14 +1316,93 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                 ) : null}
               </div>
             ) : (
-              <span style={{ color: 'var(--isp-text-muted)' }}>Enter days above to see the price.</span>
+              <span style={{ color: 'var(--isp-text-muted)' }}>Pick a period or expiry date &amp; time above.</span>
             )}
           </div>
+
+          <div className="isp-field">
+            <span className="isp-label">Payment</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button
+                type="button"
+                size="sm"
+                variant={activatePayStatus === 'PAID' ? 'primary' : 'secondary'}
+                onClick={() => setActivatePayStatus('PAID')}
+              >
+                Paid
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={activatePayStatus === 'TRUST' ? 'primary' : 'secondary'}
+                onClick={() => setActivatePayStatus('TRUST')}
+              >
+                Unpaid (Trust)
+              </Button>
+            </div>
+          </div>
+
+          {activatePayStatus === 'TRUST' ? (
+            <div className="isp-info-box" style={{ marginBottom: 12 }}>
+              <Badge tone="info">Trust</Badge>{' '}
+              Activates right away and tags the bill as <strong>Trust</strong> (unpaid) so you can collect later.
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gap: 8,
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--isp-border)',
+                marginBottom: 12,
+              }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <Input
+                  label={`Amount Received (${prorationPreview?.currency ?? tenantCurrency}) *`}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="e.g. 15.00"
+                  required
+                  value={actPayAmount}
+                  onChange={(e) => setActPayAmount(e.target.value)}
+                />
+                <Select
+                  label="How Paid"
+                  value={actPayMethod}
+                  onChange={(e) => setActPayMethod(e.target.value as 'CASH' | 'BANK_MANUAL')}
+                  options={[
+                    { value: 'CASH', label: 'Cash' },
+                    { value: 'BANK_MANUAL', label: 'Bank Transfer' },
+                  ]}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <Input
+                  label="Who Received It"
+                  placeholder="e.g. Ali (staff name)"
+                  value={actPayReceivedBy}
+                  onChange={(e) => setActPayReceivedBy(e.target.value)}
+                />
+                <Input
+                  label="Reference / Slip # (optional)"
+                  placeholder="e.g. Slip 1234"
+                  value={actPayRef}
+                  onChange={(e) => setActPayRef(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="ghost" onClick={() => setActivateTargetId(null)}>Cancel</Button>
             <Button type="submit" disabled={activateBusy}>
-              {activateBusy ? 'Activating…' : 'Activate Now'}
+              {activateBusy
+                ? 'Activating…'
+                : activatePayStatus === 'TRUST'
+                  ? 'Activate on Trust'
+                  : 'Activate & Record Payment'}
             </Button>
           </div>
         </form>
