@@ -754,7 +754,15 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                     variant={cmd === 'TERMINATE' ? 'danger' : cmd === 'ACTIVATE' || cmd === 'RECONNECT' ? 'primary' : 'secondary'}
                     onClick={() => void runAccountCommand(cmd)}
                   >
-                    {cmd === 'ACTIVATE' ? 'Activate' : cmd === 'RECONNECT' ? 'Reconnect' : cmd === 'SUSPEND' ? 'Pause' : 'Close Account'}
+                    {cmd === 'ACTIVATE'
+                      ? 'Activate'
+                      : cmd === 'RECONNECT'
+                        ? p.header.status === 'TERMINATED'
+                          ? 'Reopen Account'
+                          : 'Reconnect'
+                        : cmd === 'SUSPEND'
+                          ? 'Pause'
+                          : 'Close Account'}
                   </Button>
                 ))
               : null}
