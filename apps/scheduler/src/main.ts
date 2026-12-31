@@ -1,6 +1,6 @@
 import { getEnv } from '@isp/config';
 import { PrismaClient } from '@isp/database';
-import { runSchedulerTick } from './scheduler';
+import { releasePendingMargins, runSchedulerTick } from './scheduler';
 
 async function bootstrap(): Promise<void> {
   const env = getEnv();
@@ -16,6 +16,13 @@ async function bootstrap(): Promise<void> {
         console.log(`[scheduler] enqueued ${result.dedupeKey}`);
       } else if (!result.lockAcquired) {
         console.log('[scheduler] skipped tick (lock held by another instance)');
+      }
+
+      const marginResult = await releasePendingMargins(admin, new Date());
+      if (marginResult.releasedCount > 0) {
+        console.log(
+          `[scheduler] released ${marginResult.releasedCount} pending margin(s) totaling ${marginResult.releasedAmountMinor} minor units`,
+        );
       }
     } catch (err) {
       console.error('[scheduler] tick error:', err instanceof Error ? err.message : err);

@@ -1255,6 +1255,11 @@ enum WalletJournalLineType {
   RELEASE
   REVERSAL
   ADJUSTMENT
+  WITHDRAWAL
+  RETURN_TO_PARENT
+  LOAN
+  PROMO
+  LOAN_REPAYMENT
 }
 
 enum SavedViewEntityType {
@@ -1316,6 +1321,7 @@ model PartnerWallet {
   heldBalanceMinor      BigInt   @default(0) @map("held_balance_minor")
   iouBalanceMinor       BigInt   @default(0) @map("iou_balance_minor")
   iouCapMinor           BigInt   @default(0) @map("iou_cap_minor")
+  loanBalanceMinor      BigInt   @default(0) @map("loan_balance_minor")
   version               Int      @default(0)
   createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)

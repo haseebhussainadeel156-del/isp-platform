@@ -538,8 +538,9 @@ export class PaymentsService {
           held_balance_minor: bigint;
           iou_balance_minor: bigint;
           iou_cap_minor: bigint;
+          loan_balance_minor: bigint;
         }>
-      >`SELECT id, partner_id, currency, available_balance_minor, pending_balance_minor, held_balance_minor, iou_balance_minor, iou_cap_minor
+      >`SELECT id, partner_id, currency, available_balance_minor, pending_balance_minor, held_balance_minor, iou_balance_minor, iou_cap_minor, loan_balance_minor
         FROM partner_wallets
         WHERE tenant_id = ${tenantId}::uuid AND partner_id = ${pid}::uuid
         FOR UPDATE`;
@@ -600,13 +601,27 @@ export class PaymentsService {
           tenantId: auth.tenantId!,
           walletId: wallet.id,
           entryGroupId: entry.id,
-          lineType: iouRepay > 0n ? 'IOU_REPAYMENT' : 'DEPOSIT',
+          lineType: 'DEPOSIT',
           amountMinor: input.amountMinor,
           currency: wallet.currency,
           sourceEventKey: `wdep:${input.idempotencyKey}`,
-          description: iouRepay > 0n ? `Deposit (repaid ${iouRepay} IOU)` : (input.description ?? 'Cash deposit'),
+          description: input.description ?? 'Cash deposit',
         },
       });
+      if (iouRepay > 0n) {
+        await tx.walletJournalLine.create({
+          data: {
+            tenantId: auth.tenantId!,
+            walletId: wallet.id,
+            entryGroupId: entry.id,
+            lineType: 'IOU_REPAYMENT',
+            amountMinor: -iouRepay,
+            currency: wallet.currency,
+            sourceEventKey: `wdep:${input.idempotencyKey}:iou`,
+            description: `Auto-repaid IOU balance from deposit`,
+          },
+        });
+      }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
@@ -670,18 +685,22 @@ export class PaymentsService {
 
       const updated = await tx.partnerWallet.update({
         where: { id: wallet.id },
-        data: { availableBalanceMinor: { increment: input.amountMinor }, version: { increment: 1 } },
+        data: {
+          availableBalanceMinor: { increment: input.amountMinor },
+          ...(kind === 'LOAN' ? { loanBalanceMinor: { increment: input.amountMinor } } : {}),
+          version: { increment: 1 },
+        },
       });
       await tx.walletJournalLine.create({
         data: {
           tenantId: auth.tenantId!,
           walletId: wallet.id,
           entryGroupId: entry.id,
-          lineType: 'ADJUSTMENT',
+          lineType: kind === 'LOAN' ? 'LOAN' : 'PROMO',
           amountMinor: input.amountMinor,
           currency: wallet.currency,
           sourceEventKey: `wcred:${input.idempotencyKey}`,
-          description: `Admin ${kind} credit`,
+          description: input.description ?? `Admin ${kind} credit`,
         },
       });
       await writeAudit(tx, {
@@ -697,7 +716,14 @@ export class PaymentsService {
         correlationId: auth.requestId,
         metadata: { partnerId, kind, amountMinor: input.amountMinor.toString() },
       });
-      return { data: { idempotentReplay: false, journalId: entry.id, availableBalanceMinor: updated.availableBalanceMinor.toString() } };
+      return {
+        data: {
+          idempotentReplay: false,
+          journalId: entry.id,
+          availableBalanceMinor: updated.availableBalanceMinor.toString(),
+          loanBalanceMinor: updated.loanBalanceMinor.toString(),
+        },
+      };
     });
   }
 
@@ -837,6 +863,13 @@ export class PaymentsService {
       if (wallet.available_balance_minor < input.amountMinor) {
         throw Errors.conflict('INSUFFICIENT_WALLET_BALANCE', 'Insufficient available balance for withdrawal.');
       }
+      const maxWithdrawable = wallet.available_balance_minor - wallet.loan_balance_minor;
+      if (wallet.loan_balance_minor > 0n && input.amountMinor > maxWithdrawable) {
+        throw Errors.conflict(
+          'WITHDRAWAL_BLOCKED_BY_LOAN',
+          `Cannot withdraw below the tagged loan balance (${wallet.loan_balance_minor}). Maximum withdrawable amount is ${maxWithdrawable > 0n ? maxWithdrawable : 0n}.`,
+        );
+      }
 
       if (isUpwardReturn) {
         const parentWallet = locked.get(partner.parentPartnerId!)!;
@@ -876,7 +909,7 @@ export class PaymentsService {
               tenantId: auth.tenantId!,
               walletId: wallet.id,
               entryGroupId: entry.id,
-              lineType: 'TRANSFER',
+              lineType: 'RETURN_TO_PARENT',
               amountMinor: -input.amountMinor,
               currency: wallet.currency,
               sourceEventKey: `wwd:${input.idempotencyKey}:out`,
@@ -888,7 +921,7 @@ export class PaymentsService {
               tenantId: auth.tenantId!,
               walletId: parentWallet.id,
               entryGroupId: entry.id,
-              lineType: 'TRANSFER',
+              lineType: 'RETURN_TO_PARENT',
               amountMinor: input.amountMinor,
               currency: wallet.currency,
               sourceEventKey: `wwd:${input.idempotencyKey}:in`,
@@ -951,7 +984,7 @@ export class PaymentsService {
           tenantId: auth.tenantId!,
           walletId: wallet.id,
           entryGroupId: entry.id,
-          lineType: 'ADJUSTMENT',
+          lineType: 'WITHDRAWAL',
           amountMinor: -input.amountMinor,
           currency: wallet.currency,
           sourceEventKey: `wwd:${input.idempotencyKey}`,
@@ -972,6 +1005,314 @@ export class PaymentsService {
         metadata: { partnerId, amountMinor: input.amountMinor.toString(), currency: wallet.currency },
       });
       return { data: { idempotentReplay: false, journalId: entry.id, availableBalanceMinor: updated.availableBalanceMinor.toString() } };
+    });
+  }
+
+  async holdWallet(auth: AuthContext, partnerId: string, input: z.infer<typeof walletAmountSchema>) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot access a wallet outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const sourceEventKey = `whold:${input.idempotencyKey}`;
+      const existing = await tx.walletJournalLine.findUnique({
+        where: { tenantId_sourceEventKey: { tenantId: auth.tenantId!, sourceEventKey } },
+      });
+      if (existing) return { data: { idempotentReplay: true, entryGroupId: existing.entryGroupId } };
+
+      const locked = await this.lockWalletsTx(tx, auth.tenantId!, [partnerId]);
+      const wallet = locked.get(partnerId)!;
+      if (wallet.available_balance_minor < input.amountMinor) {
+        throw Errors.conflict('INSUFFICIENT_WALLET_BALANCE', 'Insufficient available balance to place hold.');
+      }
+
+      const entryGroupId = randomUUID();
+      const updated = await tx.partnerWallet.update({
+        where: { id: wallet.id },
+        data: {
+          availableBalanceMinor: { decrement: input.amountMinor },
+          heldBalanceMinor: { increment: input.amountMinor },
+          version: { increment: 1 },
+        },
+      });
+      await tx.walletJournalLine.create({
+        data: {
+          tenantId: auth.tenantId!,
+          walletId: wallet.id,
+          entryGroupId,
+          lineType: 'HOLD',
+          amountMinor: input.amountMinor,
+          currency: wallet.currency,
+          sourceEventKey,
+          description: input.description ?? 'Funds placed on hold',
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.held',
+        resourceType: 'partner_wallet',
+        resourceId: wallet.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { partnerId, amountMinor: input.amountMinor.toString(), currency: wallet.currency },
+      });
+      return {
+        data: {
+          idempotentReplay: false,
+          entryGroupId,
+          availableBalanceMinor: updated.availableBalanceMinor.toString(),
+          heldBalanceMinor: updated.heldBalanceMinor.toString(),
+        },
+      };
+    });
+  }
+
+  async releaseHoldWallet(auth: AuthContext, partnerId: string, input: z.infer<typeof walletAmountSchema>) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot access a wallet outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const sourceEventKey = `wrel:${input.idempotencyKey}`;
+      const existing = await tx.walletJournalLine.findUnique({
+        where: { tenantId_sourceEventKey: { tenantId: auth.tenantId!, sourceEventKey } },
+      });
+      if (existing) return { data: { idempotentReplay: true, entryGroupId: existing.entryGroupId } };
+
+      const locked = await this.lockWalletsTx(tx, auth.tenantId!, [partnerId]);
+      const wallet = locked.get(partnerId)!;
+      if (wallet.held_balance_minor < input.amountMinor) {
+        throw Errors.conflict('INSUFFICIENT_HELD_BALANCE', 'Requested release exceeds currently held balance.');
+      }
+
+      const entryGroupId = randomUUID();
+      const updated = await tx.partnerWallet.update({
+        where: { id: wallet.id },
+        data: {
+          heldBalanceMinor: { decrement: input.amountMinor },
+          availableBalanceMinor: { increment: input.amountMinor },
+          version: { increment: 1 },
+        },
+      });
+      await tx.walletJournalLine.create({
+        data: {
+          tenantId: auth.tenantId!,
+          walletId: wallet.id,
+          entryGroupId,
+          lineType: 'RELEASE',
+          amountMinor: input.amountMinor,
+          currency: wallet.currency,
+          sourceEventKey,
+          description: input.description ?? 'Held funds released to available balance',
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.hold_released',
+        resourceType: 'partner_wallet',
+        resourceId: wallet.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { partnerId, amountMinor: input.amountMinor.toString(), currency: wallet.currency },
+      });
+      return {
+        data: {
+          idempotentReplay: false,
+          entryGroupId,
+          availableBalanceMinor: updated.availableBalanceMinor.toString(),
+          heldBalanceMinor: updated.heldBalanceMinor.toString(),
+        },
+      };
+    });
+  }
+
+  async repayLoanWallet(auth: AuthContext, partnerId: string, input: z.infer<typeof walletAmountSchema>) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot access a wallet outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const locked = await this.lockWalletsTx(tx, auth.tenantId!, [partnerId]);
+      const wallet = locked.get(partnerId)!;
+      if (wallet.loan_balance_minor <= 0n) {
+        throw Errors.conflict('NO_OUTSTANDING_LOAN', 'This wallet has no outstanding loan balance to repay.');
+      }
+      if (input.amountMinor > wallet.loan_balance_minor) {
+        throw Errors.conflict(
+          'REPAYMENT_EXCEEDS_LOAN',
+          `Repayment (${input.amountMinor}) exceeds outstanding loan balance (${wallet.loan_balance_minor}).`,
+        );
+      }
+      if (wallet.available_balance_minor < input.amountMinor) {
+        throw Errors.conflict('INSUFFICIENT_WALLET_BALANCE', 'Insufficient available balance to repay loan.');
+      }
+
+      const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
+        tenantId: auth.tenantId!,
+        postingDate: new Date(),
+        sourceType: 'LOAN_REPAYMENT',
+        sourceId: partnerId,
+        postingKey: `wloan:${input.idempotencyKey}`,
+        currency: wallet.currency,
+        description: input.description ?? 'Partner loan repayment',
+        lines: [
+          { accountCode: '2000', debitMinor: input.amountMinor, creditMinor: 0n, partnerId, memo: 'Loan repayment debit' },
+          { accountCode: '1150', debitMinor: 0n, creditMinor: input.amountMinor, partnerId, memo: 'Loan receivable settled' },
+        ],
+        actorUserId: auth.userId,
+      });
+      if (idempotentReplay) return { data: { idempotentReplay: true, journalId: entry.id } };
+
+      const updated = await tx.partnerWallet.update({
+        where: { id: wallet.id },
+        data: {
+          availableBalanceMinor: { decrement: input.amountMinor },
+          loanBalanceMinor: { decrement: input.amountMinor },
+          version: { increment: 1 },
+        },
+      });
+      await tx.walletJournalLine.create({
+        data: {
+          tenantId: auth.tenantId!,
+          walletId: wallet.id,
+          entryGroupId: entry.id,
+          lineType: 'LOAN_REPAYMENT',
+          amountMinor: -input.amountMinor,
+          currency: wallet.currency,
+          sourceEventKey: `wloan:${input.idempotencyKey}`,
+          description: input.description ?? 'Partner loan repayment',
+        },
+      });
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'wallet.loan_repaid',
+        resourceType: 'partner_wallet',
+        resourceId: wallet.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { partnerId, amountMinor: input.amountMinor.toString(), currency: wallet.currency },
+      });
+      return {
+        data: {
+          idempotentReplay: false,
+          journalId: entry.id,
+          availableBalanceMinor: updated.availableBalanceMinor.toString(),
+          loanBalanceMinor: updated.loanBalanceMinor.toString(),
+        },
+      };
+    });
+  }
+
+  async releasePendingMargins(auth: AuthContext, batchSize = 200) {
+    const now = new Date();
+    const limit = Math.min(Math.max(1, batchSize), 500);
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const matured = await tx.$queryRaw<
+        Array<{
+          id: string;
+          wallet_id: string;
+          entry_group_id: string;
+          amount_minor: bigint;
+          currency: string;
+        }>
+      >`
+        SELECT id, wallet_id, entry_group_id, amount_minor, currency
+        FROM "wallet_journal_lines"
+        WHERE "tenant_id" = ${auth.tenantId!}::uuid
+          AND "line_type" = 'MARGIN_CREDIT'
+          AND "pending_until" IS NOT NULL
+          AND "pending_until" <= ${now}
+          AND "released_at" IS NULL
+        ORDER BY "pending_until" ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      `;
+
+      let releasedCount = 0;
+      let releasedAmount = 0n;
+
+      for (const line of matured) {
+        const wallets = await tx.$queryRaw<Array<{ id: string; pending_balance_minor: bigint }>>`
+          SELECT id, pending_balance_minor
+          FROM "partner_wallets"
+          WHERE "id" = ${line.wallet_id}::uuid AND "tenant_id" = ${auth.tenantId!}::uuid
+          FOR UPDATE
+        `;
+        const wallet = wallets[0];
+        if (!wallet) continue;
+
+        const releaseAmt =
+          wallet.pending_balance_minor < line.amount_minor
+            ? wallet.pending_balance_minor
+            : line.amount_minor;
+
+        await tx.walletJournalLine.update({
+          where: { id: line.id },
+          data: { releasedAt: now },
+        });
+
+        if (releaseAmt <= 0n) continue;
+
+        await tx.partnerWallet.update({
+          where: { id: wallet.id },
+          data: {
+            pendingBalanceMinor: { decrement: releaseAmt },
+            availableBalanceMinor: { increment: releaseAmt },
+            version: { increment: 1 },
+          },
+        });
+
+        const sourceEventKey = `mrel:${line.id}`;
+        await tx.$executeRaw`
+          INSERT INTO "wallet_journal_lines" (
+            "id", "tenant_id", "wallet_id", "entry_group_id", "line_type",
+            "amount_minor", "currency", "source_event_key", "description", "created_at"
+          )
+          VALUES (
+            ${randomUUID()}::uuid,
+            ${auth.tenantId!}::uuid,
+            ${wallet.id}::uuid,
+            ${line.entry_group_id}::uuid,
+            'RELEASE',
+            ${releaseAmt},
+            ${line.currency},
+            ${sourceEventKey},
+            'Pending margin released to available balance',
+            ${now}
+          )
+          ON CONFLICT ("tenant_id", "source_event_key") DO NOTHING
+        `;
+
+        releasedCount += 1;
+        releasedAmount += releaseAmt;
+      }
+
+      if (releasedCount > 0) {
+        await writeAudit(tx, {
+          tenantId: auth.tenantId,
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+          actorUserId: auth.userId,
+          actorMembershipId: auth.membershipId,
+          action: 'wallet.pending_margins_released',
+          resourceType: 'partner_wallet',
+          resourceId: auth.tenantId,
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          correlationId: auth.requestId,
+          metadata: { releasedCount, releasedAmountMinor: releasedAmount.toString() },
+        });
+      }
+
+      return { data: { releasedCount, releasedAmountMinor: releasedAmount.toString() } };
     });
   }
 
@@ -999,7 +1340,23 @@ export class PaymentsService {
       const walletIds = wallets.map((w) => w.id);
       if (walletIds.length === 0) return { data: [] };
 
-      const validTypes = new Set(['DEPOSIT', 'TRANSFER', 'ADJUSTMENT', 'ACTIVATION_DEBIT', 'MARGIN_PENDING', 'MARGIN_RELEASE', 'REVERSAL', 'IOU_REPAYMENT']);
+      const validTypes = new Set([
+        'DEPOSIT',
+        'TRANSFER',
+        'WHOLESALE_DEBIT',
+        'MARGIN_CREDIT',
+        'IOU_CHARGE',
+        'IOU_REPAYMENT',
+        'HOLD',
+        'RELEASE',
+        'REVERSAL',
+        'ADJUSTMENT',
+        'WITHDRAWAL',
+        'RETURN_TO_PARENT',
+        'LOAN',
+        'PROMO',
+        'LOAN_REPAYMENT',
+      ]);
       const rows = await tx.walletJournalLine.findMany({
         where: {
           tenantId: auth.tenantId!,

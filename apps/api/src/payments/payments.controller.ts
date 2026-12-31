@@ -111,6 +111,46 @@ export class PaymentsController {
     return this.payments.withdrawWallet(auth, partnerId, parseWith(walletAmountSchema, body));
   }
 
+  @Post('wallets/:partnerId/hold')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.adjust')
+  hold(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.holdWallet(auth, partnerId, parseWith(walletAmountSchema, body));
+  }
+
+  @Post('wallets/:partnerId/release-hold')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.adjust')
+  releaseHold(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.releaseHoldWallet(auth, partnerId, parseWith(walletAmountSchema, body));
+  }
+
+  @Post('wallets/:partnerId/repay-loan')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.adjust')
+  repayLoan(
+    @CurrentAuth() auth: AuthContext,
+    @Param('partnerId', new ParseUUIDPipe()) partnerId: string,
+    @Body() body: unknown,
+  ) {
+    return this.payments.repayLoanWallet(auth, partnerId, parseWith(walletAmountSchema, body));
+  }
+
+  @Post('wallets/release-pending')
+  @HttpCode(200)
+  @RequirePermission('partner.wallet.adjust')
+  releasePendingMargins(@CurrentAuth() auth: AuthContext) {
+    return this.payments.releasePendingMargins(auth);
+  }
+
   @Post('trust/activate')
   @HttpCode(200)
   @RequirePermission('subscriber.service.activate')
