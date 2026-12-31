@@ -1469,7 +1469,7 @@ export class SubscribersService {
         where: { id: svc.id },
         data: {
           status: nextState,
-          provisionStatus: holdForPayment ? 'NOT_REQUESTED' : 'PROVISIONED',
+          provisionStatus: holdForPayment ? 'NOT_REQUESTED' : 'SUCCEEDED',
           invoiceBehavior: input.invoiceBehavior,
           currentPeriodStart: startAt,
           currentPeriodEnd: endAt,

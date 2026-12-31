@@ -30,7 +30,7 @@ function svcStatusLabel(s: string) {
 function provisionLabel(s: string) {
   if (s === 'NOT_REQUESTED') return 'Not started';
   if (s === 'QUEUED') return 'Waiting to start';
-  if (s === 'PROVISIONED') return 'Connected';
+  if (s === 'SUCCEEDED' || s === 'PROVISIONED') return 'Connected';
   if (s === 'FAILED') return 'Needs attention';
   return s.replace(/_/g, ' ');
 }
