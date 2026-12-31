@@ -1461,16 +1461,15 @@ export class SubscribersService {
         createdInvoice = { id: inv.id, invoiceNumber: inv.invoiceNumber, status: inv.status };
       }
 
-      const nextState: ServiceLifecycleState =
-        !holdForPayment && (svc.status === 'DRAFT' || svc.status === 'FAILED')
-          ? transitionServiceState(svc.status as ServiceLifecycleState, 'REQUEST_PROVISIONING')
-          : (svc.status as ServiceLifecycleState);
+      const nextState: ServiceLifecycleState = !holdForPayment
+        ? 'ACTIVE'
+        : (svc.status as ServiceLifecycleState);
 
       const updated = await tx.subscriberService.update({
         where: { id: svc.id },
         data: {
           status: nextState,
-          provisionStatus: holdForPayment ? 'NOT_REQUESTED' : 'QUEUED',
+          provisionStatus: holdForPayment ? 'NOT_REQUESTED' : 'PROVISIONED',
           invoiceBehavior: input.invoiceBehavior,
           currentPeriodStart: startAt,
           currentPeriodEnd: endAt,
@@ -1478,12 +1477,19 @@ export class SubscribersService {
         },
       });
 
+      if (!holdForPayment) {
+        const sub = await tx.subscriber.findFirst({ where: { id: subscriberId, tenantId: auth.tenantId! } });
+        if (sub && sub.status === 'PROSPECT') {
+          await tx.subscriber.update({ where: { id: sub.id }, data: { status: 'ACTIVE' } });
+        }
+      }
+
       if (nextState !== svc.status) {
         await tx.serviceStateHistory.create({
           data: {
             tenantId: auth.tenantId!,
             serviceId: svc.id,
-            command: 'REQUEST_PROVISIONING',
+            command: !holdForPayment ? 'MARK_PROVISIONED' : 'REQUEST_PROVISIONING',
             fromState: svc.status,
             toState: nextState,
             reason: `Activated for ${input.days} day(s); invoiceBehavior=${input.invoiceBehavior}${createdInvoice ? `; invoice=${createdInvoice.invoiceNumber}` : ''}`,

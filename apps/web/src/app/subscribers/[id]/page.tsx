@@ -380,22 +380,32 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       agreedMinor = parsed;
     }
     try {
-      await api.post(`/subscribers/${id}/services`, {
+      const created = await api.post<{ data: { id: string } }>(`/subscribers/${id}/services`, {
         packageId: svcPkgId,
         username: svcUsername.trim(),
         credentialRef: svcCredential.trim() || null,
         connectionType: svcConnType,
         autoRenew: svcAutoRenew,
-        requestActivation: svcReqAct,
+        requestActivation: false,
         ...(agreedMinor ? { agreedMonthlyMinor: agreedMinor } : {}),
       });
+      if (svcReqAct) {
+        await api.post(`/subscribers/${id}/services/${created.data.id}/activate`, {
+          days: 30,
+          previewOnly: false,
+          invoiceBehavior: 'DRAFT_INVOICE_PHASE_3',
+        });
+      }
       setAddSvcOpen(false);
       setSvcPkgId('');
       setSvcUsername('');
       setSvcCredential('');
       setSvcAgreedMinor('');
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('Service added to customer.', 'success');
+      toast.push(
+        svcReqAct ? 'Service added and activated.' : 'Service saved as draft.',
+        'success',
+      );
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Could not add service.', 'error');
     }
@@ -1099,7 +1109,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           <div style={{ display: 'flex', gap: 16, fontSize: 13, marginBottom: 12 }}>
             <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
               <input type="checkbox" checked={svcReqAct} onChange={(e) => setSvcReqAct(e.target.checked)} />
-              Queue activation immediately
+              Activate right away (30 days)
             </label>
             <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
               <input type="checkbox" checked={svcAutoRenew} onChange={(e) => setSvcAutoRenew(e.target.checked)} />
@@ -1108,7 +1118,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setAddSvcOpen(false)}>Cancel</Button>
-            <Button type="submit">Add Service</Button>
+            <Button type="submit">{svcReqAct ? 'Add & Activate' : 'Add Service'}</Button>
           </div>
         </form>
       </Modal>
