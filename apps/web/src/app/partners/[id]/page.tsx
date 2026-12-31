@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
@@ -47,7 +47,7 @@ interface PartnerProfile extends PartnerFormData {
     code: string;
     tier: string;
     status: string;
-    wallet?: { currency: string; availableBalanceMinor: string; iouBalanceMinor: string } | null;
+    wallet?: { currency: string; availableBalanceMinor: string; iouBalanceMinor: string; loanBalanceMinor?: string } | null;
   }>;
   wallet: {
     id: string;
@@ -95,6 +95,7 @@ function tierLabel(tier: string) {
 }
 
 function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
+  const router = useRouter();
   const qc = useQueryClient();
   const toast = useToast();
   const { currency: tenantCurrency } = useTenantCurrency();
@@ -296,11 +297,21 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   async function handleAssignRate(e: React.FormEvent) {
     e.preventDefault();
     if (!assignPkgId) return;
+    const wsMinor = parseMoneyToMinor(wholesaleMinor);
+    if (!wsMinor) {
+      toast.push('Please enter a valid wholesale price (for example 10 or 12.50).', 'error');
+      return;
+    }
+    const retMinor = resellerRetailMinor.trim() ? parseMoneyToMinor(resellerRetailMinor) : null;
+    if (resellerRetailMinor.trim() && !retMinor) {
+      toast.push('Please enter a valid selling price (for example 15 or 19.99).', 'error');
+      return;
+    }
     try {
       await api.post(`/partners/${id}/assignments`, {
         packageId: assignPkgId,
-        wholesaleMinor: wholesaleMinor.trim(),
-        resellerRetailMinor: resellerRetailMinor.trim() || null,
+        wholesaleMinor: wsMinor,
+        resellerRetailMinor: retMinor,
         currency: effectiveCurrency,
         effectiveTo: rateEffectiveTo.trim() ? new Date(`${rateEffectiveTo}T23:59:59.000Z`).toISOString() : null,
         reason: rateReason.trim() || null,
@@ -310,9 +321,38 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       setRateEffectiveTo('');
       setRateReason('');
       await qc.invalidateQueries({ queryKey: ['partners', 'assignments', id] });
-      toast.push('Rate assignment saved (whole chain validated).', 'success');
+      toast.push('Package rate saved.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Rate rejected', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not save rate.', 'error');
+    }
+  }
+
+  async function handleToggleStatus(nextStatus: 'ACTIVE' | 'SUSPENDED') {
+    const label = nextStatus === 'SUSPENDED' ? 'pause' : 'activate';
+    if (nextStatus === 'SUSPENDED' && !window.confirm(`Pause "${p.name}"? They won't be able to get new customers until you activate them again.`)) {
+      return;
+    }
+    try {
+      await api.patch(`/partners/${id}`, { status: nextStatus });
+      await qc.invalidateQueries({ queryKey: ['partners'] });
+      await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
+      toast.push(`Partner ${label === 'pause' ? 'paused' : 'activated'}.`, 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not update partner status.', 'error');
+    }
+  }
+
+  async function handleDeletePartner() {
+    if (!window.confirm(`Permanently delete "${p.name}"? This only works if they have no partners under them, no customers, and no money history.`)) {
+      return;
+    }
+    try {
+      await api.delete(`/partners/${id}`);
+      await qc.invalidateQueries({ queryKey: ['partners'] });
+      toast.push(`Deleted "${p.name}".`, 'success');
+      router.push('/partners');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not delete partner.', 'error');
     }
   }
 
@@ -427,12 +467,12 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {p.tier === 'FRANCHISE' && canTopup ? (
               <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>
-                Deposit
+                Add Cash
               </Button>
             ) : null}
             {p.tier === 'FRANCHISE' && canAdjust ? (
-              <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>
-                Credit
+              <Button type="button" size="sm" variant="secondary" onClick={() => { setCreditKind('LOAN'); setWalletAction('admin-credit'); }}>
+                Loan / Bonus
               </Button>
             ) : null}
             {p.tier !== 'SUB_DEALER' && canAdjust ? (
@@ -445,18 +485,29 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                   setWalletAction('transfer');
                 }}
               >
-                {p.tier === 'FRANCHISE' ? 'Transfer to Dealer' : 'Transfer to Sub-Dealer'}
+                {p.tier === 'FRANCHISE' ? 'Send to Dealer' : 'Send to Sub-Dealer'}
               </Button>
             ) : null}
             {canWithdraw ? (
               <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>
-                {p.tier === 'FRANCHISE' ? 'Payout to ISP' : 'Return Up'}
+                {p.tier === 'FRANCHISE' ? 'Withdraw' : 'Return to Parent'}
               </Button>
             ) : null}
             {canUpdate ? (
               <Button type="button" size="sm" variant="secondary" onClick={() => setEditModalOpen(true)}>
-                Edit Partner
+                Edit
               </Button>
+            ) : null}
+            {canUpdate ? (
+              p.status === 'ACTIVE' ? (
+                <Button type="button" size="sm" variant="ghost" onClick={() => void handleToggleStatus('SUSPENDED')}>
+                  Pause
+                </Button>
+              ) : (
+                <Button type="button" size="sm" onClick={() => void handleToggleStatus('ACTIVE')}>
+                  Activate
+                </Button>
+              )
             ) : null}
             {canUpdate && p.tier !== 'FRANCHISE' ? (
               <Button
@@ -469,7 +520,12 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                   setReassignOpen(true);
                 }}
               >
-                Reassign Parent
+                Change Parent
+              </Button>
+            ) : null}
+            {canUpdate ? (
+              <Button type="button" size="sm" variant="danger" onClick={() => void handleDeletePartner()}>
+                Delete
               </Button>
             ) : null}
           </div>
@@ -479,23 +535,25 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       {/* Always-visible KPI Strip */}
       <div className="isp-grid" style={{ marginTop: 14 }}>
         <Card>
-          <div className="isp-detail-label">Wallet Available</div>
-          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
-            {p.wallet ? `${p.wallet.currency} ${p.wallet.availableBalanceMinor}` : '—'}
+          <div className="isp-detail-label">Ready to Use</div>
+          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: 'var(--isp-success)' }}>
+            {p.wallet ? formatMinor(p.wallet.availableBalanceMinor, p.wallet.currency) : '—'}
           </div>
           <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>
-            Pending (2h): {p.wallet?.pendingBalanceMinor ?? '0'} · Held: {p.wallet?.heldBalanceMinor ?? '0'}
+            Pending (2 hrs): {formatMinor(p.wallet?.pendingBalanceMinor ?? '0', p.wallet?.currency)} · On Hold: {formatMinor(p.wallet?.heldBalanceMinor ?? '0', p.wallet?.currency)}
           </div>
         </Card>
         <Card>
-          <div className="isp-detail-label">IOU Balance</div>
+          <div className="isp-detail-label">Owed Back</div>
           <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: hasIou ? 'var(--isp-danger)' : undefined }}>
-            {p.wallet ? `${p.wallet.currency} ${p.wallet.iouBalanceMinor}` : '0'}
+            {p.wallet ? formatMinor(p.wallet.iouBalanceMinor, p.wallet.currency) : formatMinor('0', effectiveCurrency)}
           </div>
           <div style={{ fontSize: 12, color: hasIou ? 'var(--isp-danger)' : 'var(--isp-muted)', marginTop: 2 }}>
             {hasIou
-              ? 'Withdrawals blocked until repaid'
-              : `Cap: ${p.wallet?.iouCapMinor && p.wallet.iouCapMinor !== '0' ? p.wallet.iouCapMinor : 'Uncapped'}`}
+              ? 'Withdrawals paused until cleared'
+              : bigIntOrZero(p.wallet?.loanBalanceMinor) > 0n
+                ? `Loan Balance: ${formatMinor(p.wallet?.loanBalanceMinor, p.wallet?.currency)}`
+                : 'No amount owed'}
           </div>
         </Card>
         {childTier ? (
@@ -689,17 +747,27 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               { key: 'tier', header: 'Tier', render: (c) => <Badge tone="info">{tierLabel(c.tier)}</Badge> },
               {
                 key: 'wallet',
-                header: 'Wallet Available',
+                header: 'Wallet Balance',
                 render: (c) =>
                   c.wallet ? (
-                    <strong>
-                      {c.wallet.currency} {c.wallet.availableBalanceMinor}
-                    </strong>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <strong>{formatMinor(c.wallet.availableBalanceMinor, c.wallet.currency)}</strong>
+                      {c.wallet.iouBalanceMinor !== '0' ? (
+                        <span style={{ fontSize: 11, color: 'var(--isp-danger)' }}>
+                          Owed back: {formatMinor(c.wallet.iouBalanceMinor)}
+                        </span>
+                      ) : null}
+                      {c.wallet.loanBalanceMinor && c.wallet.loanBalanceMinor !== '0' ? (
+                        <span style={{ fontSize: 11, color: 'var(--isp-warning, #b45309)' }}>
+                          Loan: {formatMinor(c.wallet.loanBalanceMinor)}
+                        </span>
+                      ) : null}
+                    </div>
                   ) : (
                     '—'
                   ),
               },
-              { key: 'status', header: 'Status', render: (c) => <Badge tone={c.status === 'ACTIVE' ? 'success' : 'danger'}>{c.status}</Badge> },
+              { key: 'status', header: 'Status', render: (c) => <Badge tone={c.status === 'ACTIVE' ? 'success' : c.status === 'SUSPENDED' ? 'warning' : 'danger'}>{c.status === 'ACTIVE' ? 'Active' : c.status === 'SUSPENDED' ? 'Paused' : 'Inactive'}</Badge> },
               {
                 key: 'act',
                 header: '',
@@ -714,7 +782,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                         setWalletAction('transfer');
                       }}
                     >
-                      Transfer
+                      Send Money
                     </Button>
                   ) : null,
               },
@@ -757,8 +825,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           <Card>
             {assignmentsQuery.data ? (
               <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
-                Grandfathering policy: <strong>{assignmentsQuery.data.grandfatheringPolicy}</strong> · Currency:{' '}
-                <Badge tone="info">{effectiveCurrency}</Badge>
+                Currency: <Badge tone="info">{effectiveCurrency}</Badge>
               </div>
             ) : null}
             <Table
@@ -766,10 +833,23 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               emptyText="No package rates assigned yet."
               columns={[
                 { key: 'pkg', header: 'Package', render: (a) => `${a.packageName} (${a.packageCode})` },
-                { key: 'ws', header: 'Wholesale (minor)', render: (a) => `${a.currency} ${a.wholesaleMinor}` },
-                { key: 'ret', header: 'Reseller Retail', render: (a) => a.resellerRetailMinor ?? '—' },
-                { key: 'eff', header: 'Effective', render: (a) => `${new Date(a.effectiveFrom).toLocaleDateString()}${a.effectiveTo ? ` → ${new Date(a.effectiveTo).toLocaleDateString()}` : ''}` },
-                { key: 'reason', header: 'Reason', render: (a) => a.reason ?? '—' },
+                { key: 'ws', header: 'Cost Price', render: (a) => formatMinor(a.wholesaleMinor, a.currency) },
+                { key: 'ret', header: 'Selling Price', render: (a) => (a.resellerRetailMinor ? formatMinor(a.resellerRetailMinor, a.currency) : '—') },
+                {
+                  key: 'profit',
+                  header: 'Profit',
+                  render: (a) => {
+                    if (!a.resellerRetailMinor) return '—';
+                    const diff = bigIntOrZero(a.resellerRetailMinor) - bigIntOrZero(a.wholesaleMinor);
+                    return (
+                      <strong style={{ color: diff >= 0n ? 'var(--isp-success)' : 'var(--isp-danger)' }}>
+                        {formatMinor(diff, a.currency)}
+                      </strong>
+                    );
+                  },
+                },
+                { key: 'eff', header: 'Dates', render: (a) => `${new Date(a.effectiveFrom).toLocaleDateString()}${a.effectiveTo ? ` → ${new Date(a.effectiveTo).toLocaleDateString()}` : ''}` },
+                { key: 'reason', header: 'Note', render: (a) => a.reason ?? '—' },
               ]}
             />
             {canAssign ? (
@@ -785,13 +865,39 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                       ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
                     ]}
                   />
-                  <Input label={`Wholesale (${effectiveCurrency} minor)`} type="number" required value={wholesaleMinor} onChange={(e) => setWholesaleMinor(e.target.value)} />
-                  <Input label={`Reseller Retail (${effectiveCurrency} minor)`} type="number" value={resellerRetailMinor} onChange={(e) => setResellerRetailMinor(e.target.value)} />
-                  <Input label="Effective Until (optional)" type="date" value={rateEffectiveTo} onChange={(e) => setRateEffectiveTo(e.target.value)} />
-                  <Input label="Reason / Note" value={rateReason} onChange={(e) => setRateReason(e.target.value)} placeholder="Q1 partner rate" />
+                  <Input
+                    label={`Cost Price (${effectiveCurrency})`}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="e.g. 10.00"
+                    required
+                    value={wholesaleMinor}
+                    onChange={(e) => setWholesaleMinor(e.target.value)}
+                  />
+                  <Input
+                    label={`Selling Price (${effectiveCurrency})`}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="e.g. 15.00"
+                    value={resellerRetailMinor}
+                    onChange={(e) => setResellerRetailMinor(e.target.value)}
+                  />
+                  <Input label="End Date (optional)" type="date" value={rateEffectiveTo} onChange={(e) => setRateEffectiveTo(e.target.value)} />
+                  <Input label="Note (optional)" value={rateReason} onChange={(e) => setRateReason(e.target.value)} placeholder="e.g. Special partner price" />
                 </div>
+                {(() => {
+                  const ws = parseMoneyToMinor(wholesaleMinor);
+                  const ret = parseMoneyToMinor(resellerRetailMinor);
+                  if (!ws || !ret) return null;
+                  const diff = bigIntOrZero(ret) - bigIntOrZero(ws);
+                  return (
+                    <div style={{ fontSize: 12, marginBottom: 8, color: diff >= 0n ? 'var(--isp-success)' : 'var(--isp-danger)' }}>
+                      Estimated profit per sale: <strong>{formatMinor(diff, effectiveCurrency)}</strong>
+                    </div>
+                  );
+                })()}
                 <Button type="submit" size="sm">
-                  Save Rate Assignment
+                  Save Package Rate
                 </Button>
               </form>
             ) : null}

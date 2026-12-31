@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
@@ -104,6 +104,7 @@ function formatAddr(a?: AddressObj | null): string {
 }
 
 function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
+  const router = useRouter();
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = React.useState('overview');
@@ -203,6 +204,24 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
 
   const p = query.data;
   const ov = p.overview;
+
+  async function handleDeleteSubscriber() {
+    if (
+      !window.confirm(
+        `Permanently delete "${p.header.displayName}"? This only works if they have no active services, invoices, or payment history.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.delete(`/subscribers/${id}`);
+      await qc.invalidateQueries({ queryKey: ['subscribers'] });
+      toast.push(`Deleted "${p.header.displayName}".`, 'success');
+      router.push('/subscribers');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not delete customer.', 'error');
+    }
+  }
 
   async function runAccountCommand(command: string) {
     let reason = `Account ${command.toLowerCase()} from 360 profile`;
@@ -526,6 +545,11 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               {perms.has('subscriber.subscriber.update') ? (
                 <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
                   Edit / Assign Partner
+                </Button>
+              ) : null}
+              {perms.has('subscriber.subscriber.update') ? (
+                <Button type="button" size="sm" variant="danger" onClick={() => void handleDeleteSubscriber()}>
+                  Delete
                 </Button>
               ) : null}
             </div>

@@ -7,7 +7,7 @@ import { Badge, Button, Card, ErrorState, Input, Modal, Select, Table, useToast 
 import { AppShell } from '@/components/AppShell';
 import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
-import { formatMinor } from '@/lib/money';
+import { bigIntOrZero, formatMinor, parseMoneyToMinor } from '@/lib/money';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface PartnerRow extends PartnerFormData {
@@ -130,10 +130,15 @@ function PartnerTierListContent({
   async function handleWalletSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!walletAction) return;
+    const minor = parseMoneyToMinor(walletAmount);
+    if (!minor) {
+      toast.push('Please enter a valid amount (for example 100 or 50.25).', 'error');
+      return;
+    }
     setWalletBusy(true);
     try {
       const body: Record<string, unknown> = {
-        amountMinor: walletAmount.trim(),
+        amountMinor: minor,
         idempotencyKey: `${walletAction.type}:${walletAction.partner.id}:${Date.now()}`,
         description: walletDesc.trim() || undefined,
       };
@@ -147,7 +152,7 @@ function PartnerTierListContent({
       await qc.invalidateQueries({ queryKey: ['wallets', 'transactions'] });
       toast.push('Wallet updated successfully.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Wallet transaction failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not update wallet.', 'error');
     } finally {
       setWalletBusy(false);
     }
@@ -459,44 +464,58 @@ function PartnerTierListContent({
       >
         <form onSubmit={(e) => void handleWalletSubmit(e)}>
           <div className="isp-info-box">
-            Available:{' '}
+            Ready to Use:{' '}
             <strong>
-              {walletAction?.partner.wallet?.currency ?? tenantCurrency}{' '}
-              {walletAction?.partner.wallet?.availableBalanceMinor ?? '0'}
+              {formatMinor(
+                walletAction?.partner.wallet?.availableBalanceMinor ?? '0',
+                walletAction?.partner.wallet?.currency ?? tenantCurrency,
+              )}
             </strong>
+            {bigIntOrZero(walletAction?.partner.wallet?.loanBalanceMinor) > 0n ? (
+              <>
+                {' '}· Loan:{' '}
+                <strong>
+                  {formatMinor(
+                    walletAction?.partner.wallet?.loanBalanceMinor ?? '0',
+                    walletAction?.partner.wallet?.currency ?? tenantCurrency,
+                  )}
+                </strong>
+              </>
+            ) : null}
           </div>
           {walletAction?.type === 'transfer' ? (
             <Select
-              label={`Direct Child ${tierLabel(childTier ?? 'DEALER')} *`}
+              label={`Send To (${tierLabel(childTier ?? 'DEALER')}) *`}
               required
               value={transferToId}
               onChange={(e) => setTransferToId(e.target.value)}
               options={[
-                { value: '', label: `Select direct ${tierLabel(childTier ?? 'DEALER').toLowerCase()}…` },
+                { value: '', label: `Select a ${tierLabel(childTier ?? 'DEALER').toLowerCase()}…` },
                 ...directChildrenForModal.map((c) => ({ value: c.id, label: `${c.name} (${c.code})` })),
               ]}
             />
           ) : null}
           <Input
-            label={`Amount (${walletAction?.partner.wallet?.currency ?? tenantCurrency} minor) *`}
-            type="number"
-            min={1}
+            label={`Amount (${walletAction?.partner.wallet?.currency ?? tenantCurrency}) *`}
+            type="text"
+            inputMode="decimal"
+            placeholder="e.g. 100 or 50.25"
             required
             value={walletAmount}
             onChange={(e) => setWalletAmount(e.target.value)}
           />
           <Input
-            label="Description / Reference"
+            label="Note (optional)"
             value={walletDesc}
             onChange={(e) => setWalletDesc(e.target.value)}
-            placeholder="Optional slip or note"
+            placeholder="e.g. Cash received on Monday"
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setWalletAction(null)}>
               Cancel
             </Button>
             <Button type="submit" loading={walletBusy}>
-              Confirm
+              Save
             </Button>
           </div>
         </form>

@@ -239,7 +239,7 @@ export class PartnersService {
               code: true,
               tier: true,
               status: true,
-              wallet: { select: { currency: true, availableBalanceMinor: true, iouBalanceMinor: true } },
+              wallet: { select: { currency: true, availableBalanceMinor: true, iouBalanceMinor: true, loanBalanceMinor: true } },
             },
             orderBy: [{ tier: 'asc' }, { name: 'asc' }],
           },
@@ -297,6 +297,7 @@ export class PartnersService {
                   currency: c.wallet.currency,
                   availableBalanceMinor: c.wallet.availableBalanceMinor.toString(),
                   iouBalanceMinor: c.wallet.iouBalanceMinor.toString(),
+                  loanBalanceMinor: c.wallet.loanBalanceMinor.toString(),
                 }
               : null,
           })),
@@ -1054,5 +1055,76 @@ export class PartnersService {
     if (!check.ok) {
       throw Errors.conflict('RATE_CHAIN_VIOLATION', check.message);
     }
+  }
+
+  /**
+   * Permanently deletes a partner ONLY if it is empty (no downline partners,
+   * no assigned customers, zero wallet balance, no wallet/ledger history, and no rate assignments).
+   * Otherwise returns a plain-language conflict asking the user to pause or mark inactive instead.
+   */
+  async remove(auth: AuthContext, id: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(id)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot delete a partner outside your hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        include: { wallet: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const [childCount, subscriberCount, assignmentCount, journalCount, walletLineCount] = await Promise.all([
+        tx.partner.count({ where: { tenantId: auth.tenantId!, parentPartnerId: id } }),
+        tx.subscriber.count({ where: { tenantId: auth.tenantId!, partnerRef: id } }),
+        tx.resellerPackageAssignment.count({ where: { tenantId: auth.tenantId!, resellerRef: id } }),
+        tx.journalLine.count({ where: { tenantId: auth.tenantId!, partnerId: id } }),
+        partner.wallet
+          ? tx.walletJournalLine.count({ where: { tenantId: auth.tenantId!, walletId: partner.wallet.id } })
+          : Promise.resolve(0),
+      ]);
+
+      const reasons: string[] = [];
+      if (childCount > 0) reasons.push(`${childCount} partner(s) under them`);
+      if (subscriberCount > 0) reasons.push(`${subscriberCount} customer(s) assigned`);
+      if (partner.wallet) {
+        const hasMoney =
+          partner.wallet.availableBalanceMinor !== 0n ||
+          partner.wallet.pendingBalanceMinor !== 0n ||
+          partner.wallet.heldBalanceMinor !== 0n ||
+          partner.wallet.iouBalanceMinor !== 0n ||
+          partner.wallet.loanBalanceMinor !== 0n;
+        if (hasMoney) reasons.push('money still in their wallet');
+      }
+      if (walletLineCount > 0 || journalCount > 0) reasons.push('past wallet or accounting history');
+      if (assignmentCount > 0) reasons.push(`${assignmentCount} package rate(s) assigned`);
+
+      if (reasons.length > 0) {
+        throw Errors.conflict(
+          'PARTNER_HAS_HISTORY',
+          `Cannot delete "${partner.name}" because they have ${reasons.join(', ')}. Pause or mark them Inactive instead so your records stay safe.`,
+        );
+      }
+
+      if (partner.wallet) {
+        await tx.partnerWallet.delete({ where: { id: partner.wallet.id } });
+      }
+      await tx.partner.delete({ where: { id: partner.id } });
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'partner.deleted',
+        resourceType: 'partner',
+        resourceId: partner.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { code: partner.code, name: partner.name, tier: partner.tier },
+      });
+
+      return { data: { deleted: true, id: partner.id } };
+    });
   }
 }

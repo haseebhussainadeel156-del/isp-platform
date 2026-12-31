@@ -1901,4 +1901,68 @@ export class SubscribersService {
       return { data: { service: toServiceDto(updated), reevaluation } };
     });
   }
+
+  /**
+   * Permanently deletes a customer ONLY if they have no active/non-draft services,
+   * no invoices, no payments, no renewal notices, and no accounting history.
+   * Otherwise returns a plain-language conflict asking the user to close the account instead.
+   */
+  async remove(auth: AuthContext, id: string) {
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const sub = await tx.subscriber.findFirst({
+        where: {
+          id,
+          tenantId: auth.tenantId!,
+          ...(auth.branchId ? { branchId: auth.branchId } : {}),
+          ...(auth.partnerScopeIds ? { partnerRef: { in: auth.partnerScopeIds } } : {}),
+        },
+      });
+      if (!sub) throw Errors.notFound('SUBSCRIBER_NOT_FOUND', 'Customer not found.');
+
+      const [activeServices, invoiceCount, paymentCount, journalCount, noticeCount] = await Promise.all([
+        tx.subscriberService.count({
+          where: { tenantId: auth.tenantId!, subscriberId: id, status: { not: 'DRAFT' } },
+        }),
+        tx.invoice.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
+        tx.payment.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
+        tx.journalLine.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
+        tx.renewalNotice.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
+      ]);
+
+      const reasons: string[] = [];
+      if (activeServices > 0) reasons.push(`${activeServices} service(s)`);
+      if (invoiceCount > 0) reasons.push(`${invoiceCount} invoice(s)`);
+      if (paymentCount > 0) reasons.push(`${paymentCount} payment(s)`);
+      if (noticeCount > 0) reasons.push(`${noticeCount} renewal notice(s)`);
+      if (journalCount > 0) reasons.push('past accounting history');
+
+      if (reasons.length > 0) {
+        throw Errors.conflict(
+          'SUBSCRIBER_HAS_HISTORY',
+          `Cannot delete "${sub.displayName}" because they have ${reasons.join(', ')}. Close (Terminate) this account instead so your payment records stay safe.`,
+        );
+      }
+
+      await tx.subscriberService.deleteMany({ where: { tenantId: auth.tenantId!, subscriberId: id } });
+      await tx.subscriberNote.deleteMany({ where: { tenantId: auth.tenantId!, subscriberId: id } });
+      await tx.subscriberDocument.deleteMany({ where: { tenantId: auth.tenantId!, subscriberId: id } });
+      await tx.subscriber.delete({ where: { id: sub.id } });
+
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+        actorUserId: auth.userId,
+        actorMembershipId: auth.membershipId,
+        action: 'subscriber.deleted',
+        resourceType: 'subscriber',
+        resourceId: sub.id,
+        ip: auth.ip,
+        userAgent: auth.userAgent,
+        correlationId: auth.requestId,
+        metadata: { reference: sub.reference, displayName: sub.displayName },
+      });
+
+      return { data: { deleted: true, id: sub.id } };
+    });
+  }
 }

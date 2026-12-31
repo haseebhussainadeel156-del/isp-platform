@@ -115,6 +115,13 @@ export class PartnersController {
     return this.partners.updateTaxConfig(auth, id, parseWith(updatePartnerTaxConfigSchema, body));
   }
 
+  @Delete(':id')
+  @RequirePermission('partner.partner.update')
+  @ApiOperation({ summary: 'Permanently delete an empty partner with no downline, customers, or financial history' })
+  remove(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.partners.remove(auth, id);
+  }
+
   @Delete(':id/tax-config')
   @RequirePermission('billing.tax.manage')
   @ApiOperation({ summary: 'Clear per-partner tax override and revert to inheriting tenant default' })

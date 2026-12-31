@@ -7,6 +7,7 @@ import { Badge, Button, Card, ErrorState, LoadingState } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
+import { bigIntOrZero, formatMinor } from '@/lib/money';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface PartnerRow extends PartnerFormData {
@@ -16,20 +17,17 @@ interface PartnerRow extends PartnerFormData {
     pendingBalanceMinor: string;
     heldBalanceMinor: string;
     iouBalanceMinor: string;
+    loanBalanceMinor?: string;
   } | null;
 }
 
-function sumMinor(rows: PartnerRow[]): string {
+function sumField(rows: PartnerRow[], field: 'availableBalanceMinor' | 'pendingBalanceMinor' | 'heldBalanceMinor' | 'iouBalanceMinor' | 'loanBalanceMinor'): bigint {
   let total = 0n;
   for (const r of rows) {
     if (!r.wallet) continue;
-    try {
-      total += BigInt(r.wallet.availableBalanceMinor || '0');
-    } catch {
-      // ignore
-    }
+    total += bigIntOrZero(r.wallet[field]);
   }
-  return total.toString();
+  return total;
 }
 
 function PartnersOverviewContent({
@@ -58,10 +56,19 @@ function PartnersOverviewContent({
   const dealers = partners.filter((p) => p.tier === 'DEALER');
   const subDealers = partners.filter((p) => p.tier === 'SUB_DEALER');
 
+  const activeCount = partners.filter((p) => p.status === 'ACTIVE').length;
+  const pausedCount = partners.length - activeCount;
+  const totalPending = sumField(partners, 'pendingBalanceMinor');
+  const totalHeld = sumField(partners, 'heldBalanceMinor');
+  const totalIou = sumField(partners, 'iouBalanceMinor');
+  const totalLoan = sumField(partners, 'loanBalanceMinor');
+
   const cards: Array<{
     title: string;
     count: number;
-    wallet: string;
+    active: number;
+    wallet: bigint;
+    loan: bigint;
     href: string;
     desc: string;
     tier: PartnerTier;
@@ -70,27 +77,33 @@ function PartnersOverviewContent({
     {
       title: 'Franchises',
       count: franchises.length,
-      wallet: sumMinor(franchises),
+      active: franchises.filter((p) => p.status === 'ACTIVE').length,
+      wallet: sumField(franchises, 'availableBalanceMinor'),
+      loan: sumField(franchises, 'loanBalanceMinor'),
       href: '/partners/franchises',
-      desc: 'Top-level partners funded directly by the ISP. They fund their Dealers.',
+      desc: 'Top-level partners funded directly by the company. They fund their Dealers.',
       tier: 'FRANCHISE',
       tone: 'info',
     },
     {
       title: 'Dealers',
       count: dealers.length,
-      wallet: sumMinor(dealers),
+      active: dealers.filter((p) => p.status === 'ACTIVE').length,
+      wallet: sumField(dealers, 'availableBalanceMinor'),
+      loan: sumField(dealers, 'loanBalanceMinor'),
       href: '/partners/dealers',
-      desc: 'Funded by their parent Franchise. Withdrawals return upward to Franchise.',
+      desc: 'Funded by their parent Franchise. Extra money returns up to their Franchise.',
       tier: 'DEALER',
       tone: 'warning',
     },
     {
       title: 'Sub-Dealers',
       count: subDealers.length,
-      wallet: sumMinor(subDealers),
+      active: subDealers.filter((p) => p.status === 'ACTIVE').length,
+      wallet: sumField(subDealers, 'availableBalanceMinor'),
+      loan: sumField(subDealers, 'loanBalanceMinor'),
       href: '/partners/sub-dealers',
-      desc: 'Funded by their parent Dealer. Withdrawals return upward to Dealer.',
+      desc: 'Funded by their parent Dealer. Extra money returns up to their Dealer.',
       tier: 'SUB_DEALER',
       tone: 'neutral',
     },
@@ -102,17 +115,51 @@ function PartnersOverviewContent({
         <div>
           <h1 style={{ margin: 0, fontSize: 22 }}>Partners Overview</h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--isp-muted)' }}>
-            Strict Cascade hierarchy: <strong>ISP → Franchise → Dealer → Sub-Dealer</strong>. Open any section below to manage it.
+            Company → <strong>Franchise → Dealer → Sub-Dealer</strong>. Open any group below to manage partners and their wallets.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <Link href="/partners/tree">
-            <Button type="button" size="sm" variant="secondary">Hierarchy Tree</Button>
+            <Button type="button" size="sm" variant="secondary">Partner Tree</Button>
           </Link>
           <Link href="/ledger">
-            <Button type="button" size="sm" variant="secondary">Ledger Reports</Button>
+            <Button type="button" size="sm" variant="secondary">Reports</Button>
           </Link>
         </div>
+      </div>
+
+      <div className="isp-grid" style={{ marginBottom: 16 }}>
+        <Card>
+          <div className="isp-detail-label">Total Partners</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{partners.length}</div>
+          <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>
+            {activeCount} active · {pausedCount} paused / inactive
+          </div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">Pending (2 hrs)</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMinor(totalPending, tenantCurrency)}</div>
+          <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>Commissions waiting to unlock</div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">On Hold</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMinor(totalHeld, tenantCurrency)}</div>
+          <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>Temporarily set aside</div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">Owed Back</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: totalIou > 0n ? 'var(--isp-danger)' : undefined }}>
+            {formatMinor(totalIou, tenantCurrency)}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>Cleared on next deposit</div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">Loan Balance</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: totalLoan > 0n ? 'var(--isp-warning, #b45309)' : undefined }}>
+            {formatMinor(totalLoan, tenantCurrency)}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>Tagged for visibility</div>
+        </Card>
       </div>
 
       <div className="isp-grid" style={{ marginBottom: 16 }}>
@@ -122,8 +169,11 @@ function PartnersOverviewContent({
               <strong style={{ fontSize: 16 }}>{c.title}</strong>
               <Badge tone={c.tone}>{c.count}</Badge>
             </div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>
-              {tenantCurrency} {c.wallet}
+            <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 2 }}>
+              {formatMinor(c.wallet, tenantCurrency)}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginBottom: 8 }}>
+              {c.active} active{c.loan > 0n ? ` · Loan: ${formatMinor(c.loan, tenantCurrency)}` : ''}
             </div>
             <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--isp-muted)' }}>{c.desc}</p>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

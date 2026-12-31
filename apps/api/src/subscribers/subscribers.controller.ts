@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
@@ -73,6 +73,13 @@ export class SubscribersController {
   @ApiOperation({ summary: 'Update subscriber profile details, tags, and custom fields' })
   update(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
     return this.subscribers.update(auth, id, parseWith(updateSubscriberSchema, body));
+  }
+
+  @Delete(':id')
+  @RequirePermission('subscriber.subscriber.update')
+  @ApiOperation({ summary: 'Permanently delete a customer with no active services, invoices, payments, or ledger history' })
+  remove(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.subscribers.remove(auth, id);
   }
 
   @Post(':id/transition')
