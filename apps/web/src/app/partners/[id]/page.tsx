@@ -175,6 +175,19 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
     enabled: tab === 'rates',
     queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
   });
+  const parentPartnerIdForRates = profileQuery.data?.parentPartnerId ?? null;
+  const parentAssignmentsQuery = useQuery({
+    queryKey: ['partners', 'assignments', parentPartnerIdForRates],
+    enabled: tab === 'rates' && Boolean(parentPartnerIdForRates),
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: {
+            assignments: Array<{ packageId: string; effectiveTo: string | null }>;
+          };
+        }>(`/partners/${parentPartnerIdForRates}/assignments`)
+      ).data,
+  });
   const taxQuery = useQuery({
     queryKey: ['partners', 'tax-config', id],
     enabled: tab === 'tax',
@@ -1078,7 +1091,21 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                     onChange={(e) => setAssignPkgId(e.target.value)}
                     options={[
                       { value: '', label: 'Select package…' },
-                      ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
+                      ...(() => {
+                        const allPkgs = packagesQuery.data ?? [];
+                        if (!p.parentPartnerId) {
+                          return allPkgs.map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` }));
+                        }
+                        const now = new Date();
+                        const allowedIds = new Set(
+                          (parentAssignmentsQuery.data?.assignments ?? [])
+                            .filter((a) => !a.effectiveTo || new Date(a.effectiveTo) > now)
+                            .map((a) => a.packageId),
+                        );
+                        return allPkgs
+                          .filter((pkg) => allowedIds.has(pkg.id))
+                          .map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` }));
+                      })(),
                     ]}
                   />
                   <Input

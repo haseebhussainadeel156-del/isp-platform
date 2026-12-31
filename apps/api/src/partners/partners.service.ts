@@ -1344,6 +1344,17 @@ export class PartnersService {
       if (!rateByPartner.has(a.resellerRef)) rateByPartner.set(a.resellerRef, a.wholesaleMinor);
     }
 
+    // Require direct parent to have this package assigned first (strict cascade).
+    if (overrideParentId) {
+      const parentPartner = byId.get(overrideParentId);
+      if (parentPartner && !rateByPartner.has(parentPartner.id)) {
+        throw Errors.conflict(
+          'PARENT_PACKAGE_NOT_ASSIGNED',
+          `Assign this package to "${parentPartner.name}" first before assigning it to "${target.name}".`,
+        );
+      }
+    }
+
     // Build root -> ... -> parent -> target chain
     const ancestors: RateChainLink[] = [];
     let cursorId: string | null = overrideParentId;
