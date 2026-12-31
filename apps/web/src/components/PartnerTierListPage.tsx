@@ -209,11 +209,6 @@ function PartnerTierListContent({
           <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
             {formatMinor(totalWallet, tenantCurrency)}
           </div>
-          <div style={{ fontSize: 11, marginTop: 2 }}>
-            <Link href="/wallets" style={{ color: 'var(--isp-primary)' }}>
-              Open Wallets →
-            </Link>
-          </div>
         </Card>
         {childTier ? (
           <Card>

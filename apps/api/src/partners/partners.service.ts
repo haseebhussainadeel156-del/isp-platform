@@ -819,6 +819,7 @@ export class PartnersService {
             heldBalanceMinor: partner.wallet.heldBalanceMinor.toString(),
             iouBalanceMinor: partner.wallet.iouBalanceMinor.toString(),
             iouCapMinor: partner.wallet.iouCapMinor.toString(),
+            loanBalanceMinor: partner.wallet.loanBalanceMinor.toString(),
             phaseNote: 'Live wallet statement backed by journal lines.',
           },
           lines: lines.map((l) => ({

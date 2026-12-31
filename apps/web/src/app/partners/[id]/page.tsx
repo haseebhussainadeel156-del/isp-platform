@@ -8,7 +8,28 @@ import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal
 import { AppShell } from '@/components/AppShell';
 import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
+import { bigIntOrZero, formatMinor, parseMoneyToMinor } from '@/lib/money';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
+
+const WALLET_TX_META: Record<string, { label: string; tone: 'success' | 'danger' | 'warning' | 'neutral' }> = {
+  DEPOSIT: { label: 'Cash Added', tone: 'success' },
+  TRANSFER: { label: 'Sent / Received', tone: 'neutral' },
+  WITHDRAWAL: { label: 'Paid Out', tone: 'warning' },
+  RETURN_TO_PARENT: { label: 'Returned to Parent', tone: 'neutral' },
+  LOAN: { label: 'Loan Given', tone: 'warning' },
+  PROMO: { label: 'Bonus Credit', tone: 'success' },
+  LOAN_REPAYMENT: { label: 'Loan Repaid', tone: 'success' },
+  IOU_CHARGE: { label: 'Reversal Charge', tone: 'danger' },
+  IOU_REPAYMENT: { label: 'Owed Repaid', tone: 'success' },
+  HOLD: { label: 'Put on Hold', tone: 'warning' },
+  RELEASE: { label: 'Released', tone: 'success' },
+  MARGIN_CREDIT: { label: 'Commission', tone: 'success' },
+  WHOLESALE_DEBIT: { label: 'Activation Charge', tone: 'neutral' },
+  REVERSAL: { label: 'Refund / Reversal', tone: 'danger' },
+  ADJUSTMENT: { label: 'Manual Change', tone: 'neutral' },
+};
+
+type WalletActionType = 'deposit' | 'admin-credit' | 'withdraw' | 'transfer' | 'hold' | 'release-hold' | 'repay-loan';
 
 interface PartnerProfile extends PartnerFormData {
   branch: { id: string; name: string; code: string } | null;
@@ -36,6 +57,7 @@ interface PartnerProfile extends PartnerFormData {
     heldBalanceMinor: string;
     iouBalanceMinor: string;
     iouCapMinor: string;
+    loanBalanceMinor?: string;
   } | null;
 }
 
@@ -110,7 +132,15 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       (
         await api.get<{
           data: {
-            wallet: { currency: string; availableBalanceMinor: string; pendingBalanceMinor: string; heldBalanceMinor: string; iouBalanceMinor: string; iouCapMinor: string };
+            wallet: {
+              currency: string;
+              availableBalanceMinor: string;
+              pendingBalanceMinor: string;
+              heldBalanceMinor: string;
+              iouBalanceMinor: string;
+              iouCapMinor: string;
+              loanBalanceMinor?: string;
+            };
             lines: Array<{ id: string; lineType: string; amountMinor: string; description: string | null; createdAt: string }>;
           };
         }>(`/partners/${id}/wallet`)
@@ -179,12 +209,14 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const [rateReason, setRateReason] = React.useState('');
 
   // Wallet action modal
-  const [walletAction, setWalletAction] = React.useState<'deposit' | 'admin-credit' | 'withdraw' | 'transfer' | null>(null);
+  const [walletAction, setWalletAction] = React.useState<WalletActionType | null>(null);
   const [walletAmount, setWalletAmount] = React.useState('');
   const [walletDesc, setWalletDesc] = React.useState('');
-  const [creditKind, setCreditKind] = React.useState<'PROMO' | 'LOAN'>('PROMO');
+  const [creditKind, setCreditKind] = React.useState<'PROMO' | 'LOAN'>('LOAN');
   const [transferToId, setTransferToId] = React.useState('');
   const [walletTypeFilter, setWalletTypeFilter] = React.useState('ALL');
+  const [walletBusy, setWalletBusy] = React.useState(false);
+  const [releasingPending, setReleasingPending] = React.useState(false);
 
   // Tax override form
   const [taxReg, setTaxReg] = React.useState('');
@@ -287,10 +319,20 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   async function handleWalletSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!walletAction) return;
+    const minor = parseMoneyToMinor(walletAmount);
+    if (!minor) {
+      toast.push('Please enter a valid amount (for example 100 or 50.25).', 'error');
+      return;
+    }
+    if (walletAction === 'transfer' && !transferToId) {
+      toast.push('Please select who should receive the money.', 'error');
+      return;
+    }
     const idempotencyKey = `${walletAction}:${id}:${Date.now()}`;
+    setWalletBusy(true);
     try {
       const body: Record<string, unknown> = {
-        amountMinor: walletAmount.trim(),
+        amountMinor: minor,
         idempotencyKey,
         description: walletDesc.trim() || undefined,
       };
@@ -302,9 +344,35 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       setWalletDesc('');
       await qc.invalidateQueries({ queryKey: ['partners', 'wallet', id] });
       await qc.invalidateQueries({ queryKey: ['partners', 'profile', id] });
-      toast.push('Wallet updated.', 'success');
+      toast.push('Wallet updated successfully.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Wallet operation failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not update wallet.', 'error');
+    } finally {
+      setWalletBusy(false);
+    }
+  }
+
+  async function handleReleasePending() {
+    setReleasingPending(true);
+    try {
+      const res = await api.post<{ data: { releasedCount: number; releasedAmountMinor: string } }>(
+        '/wallets/release-pending',
+        {},
+      );
+      await qc.invalidateQueries({ queryKey: ['partners', 'wallet', id] });
+      await qc.invalidateQueries({ queryKey: ['partners', 'profile', id] });
+      if (res.data.releasedCount === 0) {
+        toast.push('No commissions are ready to release right now.', 'success');
+      } else {
+        toast.push(
+          `Released ${res.data.releasedCount} commission(s) totaling ${formatMinor(res.data.releasedAmountMinor, effectiveCurrency)}.`,
+          'success',
+        );
+      }
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not release commissions.', 'error');
+    } finally {
+      setReleasingPending(false);
     }
   }
 
@@ -549,19 +617,15 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 </span>
               </div>
               <div className="isp-detail-item">
-                <span className="isp-detail-label">Wallet Available</span>
+                <span className="isp-detail-label">Ready to Use</span>
                 <span className="isp-detail-value">
-                  {p.wallet ? `${p.wallet.currency} ${p.wallet.availableBalanceMinor}` : '—'}
+                  {p.wallet ? formatMinor(p.wallet.availableBalanceMinor, p.wallet.currency) : '—'}
                 </span>
               </div>
               <div className="isp-detail-item">
-                <span className="isp-detail-label">Wallet IOU Cap</span>
+                <span className="isp-detail-label">Loan Balance</span>
                 <span className="isp-detail-value">
-                  {p.wallet
-                    ? p.wallet.iouCapMinor === '0'
-                      ? 'Uncapped'
-                      : `${p.wallet.currency} ${p.wallet.iouCapMinor}`
-                    : '—'}
+                  {p.wallet ? formatMinor(p.wallet.loanBalanceMinor ?? '0', p.wallet.currency) : '—'}
                 </span>
               </div>
               <div className="isp-detail-item">
@@ -741,73 +805,165 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         ) : walletQuery.isLoading || !walletQuery.data ? (
           <LoadingState />
         ) : (
-          <div style={{ display: 'grid', gap: 12 }}>
-            <div className="isp-info-box" style={{ marginBottom: 0 }}>
-              <strong>Strict Cascade:</strong>{' '}
-              {p.tier === 'FRANCHISE'
-                ? 'Franchises receive direct ISP deposits/credits, transfer downward to Dealers, and withdraw payouts back to the ISP.'
-                : p.tier === 'DEALER'
-                  ? 'Dealers are funded by their parent Franchise, transfer downward to Sub-Dealers, and withdraw upward to their Franchise.'
-                  : 'Sub-Dealers are funded by their parent Dealer and withdraw upward to their Dealer.'}{' '}
-              For ISP-wide accounting history, view <Link href="/ledger" style={{ fontWeight: 600 }}>Ledger Reports</Link>.
-            </div>
-            <Card>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 13 }}>
-                  <span>Available: <strong>{walletQuery.data.wallet.currency} {walletQuery.data.wallet.availableBalanceMinor}</strong></span>
-                  <span>Pending (2h): <strong>{walletQuery.data.wallet.pendingBalanceMinor}</strong></span>
-                  <span>Held: <strong>{walletQuery.data.wallet.heldBalanceMinor}</strong></span>
-                  <span>IOU: <strong>{walletQuery.data.wallet.iouBalanceMinor}</strong></span>
-                  <span>IOU Cap: <strong>{walletQuery.data.wallet.iouCapMinor === '0' ? 'Uncapped' : walletQuery.data.wallet.iouCapMinor}</strong></span>
+          (() => {
+            const w = walletQuery.data.wallet;
+            const avail = bigIntOrZero(w.availableBalanceMinor);
+            const pending = bigIntOrZero(w.pendingBalanceMinor);
+            const held = bigIntOrZero(w.heldBalanceMinor);
+            const iou = bigIntOrZero(w.iouBalanceMinor);
+            const loan = bigIntOrZero(w.loanBalanceMinor);
+            const canWithdrawAmt = iou > 0n ? 0n : avail > loan ? avail - loan : 0n;
+            const filteredLines = (walletQuery.data.lines ?? []).filter(
+              (l) => walletTypeFilter === 'ALL' || l.lineType === walletTypeFilter,
+            );
+            return (
+              <div style={{ display: 'grid', gap: 14 }}>
+                <div className="isp-grid">
+                  <Card>
+                    <div className="isp-detail-label">Ready to Use</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--isp-success)' }}>
+                      {formatMinor(avail, w.currency)}
+                    </div>
+                  </Card>
+                  <Card>
+                    <div className="isp-detail-label">Pending (2 hrs)</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                      {formatMinor(pending, w.currency)}
+                    </div>
+                  </Card>
+                  <Card>
+                    <div className="isp-detail-label">On Hold</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                      {formatMinor(held, w.currency)}
+                    </div>
+                  </Card>
+                  <Card>
+                    <div className="isp-detail-label">Owed Back</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: iou > 0n ? 'var(--isp-danger)' : undefined }}>
+                      {formatMinor(iou, w.currency)}
+                    </div>
+                  </Card>
+                  <Card>
+                    <div className="isp-detail-label">Loan Balance</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: loan > 0n ? 'var(--isp-warning, #b45309)' : undefined }}>
+                      {formatMinor(loan, w.currency)}
+                    </div>
+                  </Card>
+                  <Card>
+                    <div className="isp-detail-label">Can Withdraw</div>
+                    <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                      {formatMinor(canWithdrawAmt, w.currency)}
+                    </div>
+                  </Card>
                 </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {p.tier === 'FRANCHISE' && canTopup ? <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Deposit</Button> : null}
-                  {p.tier === 'FRANCHISE' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>Admin Credit</Button> : null}
-                  {p.tier !== 'SUB_DEALER' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => { setTransferToId(''); setWalletAction('transfer'); }}>{p.tier === 'FRANCHISE' ? 'Transfer to Dealer' : 'Transfer to Sub-Dealer'}</Button> : null}
-                  {canWithdraw ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>{p.tier === 'FRANCHISE' ? 'Payout to ISP' : 'Return Up'}</Button> : null}
-                </div>
+
+                <Card>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                    <div style={{ fontSize: 13, color: 'var(--isp-text-muted)' }}>
+                      {p.tier === 'FRANCHISE'
+                        ? 'Add cash or loans here, send money down to Dealers, or withdraw back to the company.'
+                        : p.tier === 'DEALER'
+                          ? 'Funded by your parent Franchise. Send money down to Sub-Dealers or return extra money up.'
+                          : 'Funded by your parent Dealer. You can return extra money up when needed.'}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {p.tier === 'FRANCHISE' && canTopup ? (
+                        <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Add Cash</Button>
+                      ) : null}
+                      {p.tier === 'FRANCHISE' && canAdjust ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => { setCreditKind('LOAN'); setWalletAction('admin-credit'); }}>
+                          Loan / Bonus
+                        </Button>
+                      ) : null}
+                      {p.tier !== 'SUB_DEALER' && canAdjust ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => { setTransferToId(''); setWalletAction('transfer'); }}>
+                          {p.tier === 'FRANCHISE' ? 'Send to Dealer' : 'Send to Sub-Dealer'}
+                        </Button>
+                      ) : null}
+                      {canWithdraw ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>
+                          {p.tier === 'FRANCHISE' ? 'Withdraw' : 'Return to Parent'}
+                        </Button>
+                      ) : null}
+                      {loan > 0n && canAdjust ? (
+                        <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('repay-loan')}>
+                          Repay Loan
+                        </Button>
+                      ) : null}
+                      {canAdjust ? (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setWalletAction('hold')}>
+                          Hold Money
+                        </Button>
+                      ) : null}
+                      {held > 0n && canAdjust ? (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setWalletAction('release-hold')}>
+                          Release Hold
+                        </Button>
+                      ) : null}
+                      {pending > 0n && canAdjust ? (
+                        <Button type="button" size="sm" variant="ghost" disabled={releasingPending} onClick={() => void handleReleasePending()}>
+                          {releasingPending ? 'Releasing…' : 'Release Ready Commissions'}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </Card>
+
+                <Card>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                    <h2 style={{ margin: 0, fontSize: 15 }}>Wallet History</h2>
+                    <div style={{ minWidth: 220 }}>
+                      <Select
+                        label="Filter Activity"
+                        value={walletTypeFilter}
+                        onChange={(e) => setWalletTypeFilter(e.target.value)}
+                        options={[
+                          { value: 'ALL', label: 'All activity' },
+                          ...Object.entries(WALLET_TX_META).map(([value, meta]) => ({
+                            value,
+                            label: meta.label,
+                          })),
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  {filteredLines.length === 0 ? (
+                    <EmptyState message="No wallet activity matches this filter." />
+                  ) : (
+                    <Table
+                      rows={filteredLines}
+                      columns={[
+                        { key: 'time', header: 'Date', render: (l) => <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{new Date(l.createdAt).toLocaleString()}</span> },
+                        {
+                          key: 'type',
+                          header: 'Activity',
+                          render: (l) => {
+                            const meta = WALLET_TX_META[l.lineType] ?? { label: l.lineType, tone: 'neutral' as const };
+                            return <Badge tone={meta.tone}>{meta.label}</Badge>;
+                          },
+                        },
+                        {
+                          key: 'amt',
+                          header: 'Amount',
+                          render: (l) => {
+                            const amt = bigIntOrZero(l.amountMinor);
+                            const isNeg = amt < 0n;
+                            return (
+                              <strong style={{ color: isNeg ? 'var(--isp-danger)' : 'var(--isp-success)', whiteSpace: 'nowrap' }}>
+                                {isNeg ? '' : '+'}
+                                {formatMinor(amt, w.currency)}
+                              </strong>
+                            );
+                          },
+                        },
+                        { key: 'desc', header: 'Note', render: (l) => l.description ?? '—' },
+                      ]}
+                    />
+                  )}
+                </Card>
               </div>
-            </Card>
-            <div style={{ maxWidth: 260 }}>
-              <Select
-                label="Filter Transactions"
-                value={walletTypeFilter}
-                onChange={(e) => setWalletTypeFilter(e.target.value)}
-                options={[
-                  { value: 'ALL', label: 'All Types' },
-                  { value: 'DEPOSIT', label: 'Deposits' },
-                  { value: 'TRANSFER', label: 'Transfers / Upward Returns' },
-                  { value: 'ADJUSTMENT', label: 'Credits & Payouts' },
-                  { value: 'ACTIVATION_DEBIT', label: 'Activation Debits' },
-                  { value: 'MARGIN_PENDING', label: 'Margin Pending (2h)' },
-                  { value: 'MARGIN_RELEASE', label: 'Margin Released' },
-                  { value: 'REVERSAL', label: 'Reversals' },
-                  { value: 'IOU_REPAYMENT', label: 'IOU Repayments' },
-                ]}
-              />
-            </div>
-            {(walletQuery.data.lines ?? []).filter((l) => walletTypeFilter === 'ALL' || l.lineType === walletTypeFilter).length === 0 ? (
-              <EmptyState message="No wallet journal lines match this filter." />
-            ) : (
-              <Table
-                rows={(walletQuery.data.lines ?? []).filter((l) => walletTypeFilter === 'ALL' || l.lineType === walletTypeFilter)}
-                columns={[
-                  { key: 'time', header: 'Date', render: (l) => new Date(l.createdAt).toLocaleString() },
-                  { key: 'type', header: 'Type', render: (l) => <Badge tone="info">{l.lineType}</Badge> },
-                  {
-                    key: 'amt',
-                    header: 'Amount (minor)',
-                    render: (l) => (
-                      <strong style={{ color: l.amountMinor.startsWith('-') ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
-                        {l.amountMinor}
-                      </strong>
-                    ),
-                  },
-                  { key: 'desc', header: 'Description', render: (l) => l.description ?? '—' },
-                ]}
-              />
-            )}
-          </div>
+            );
+          })()
         )
       ) : null}
 
@@ -999,36 +1155,92 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         </form>
       </Modal>
 
-      <Modal open={Boolean(walletAction)} title={`Wallet — ${walletAction ?? ''} (${effectiveCurrency})`} onClose={() => setWalletAction(null)}>
+      <Modal
+        open={Boolean(walletAction)}
+        title={
+          walletAction === 'deposit'
+            ? `Add Cash to ${p.name}`
+            : walletAction === 'admin-credit'
+              ? `Add Loan or Bonus — ${p.name}`
+              : walletAction === 'transfer'
+                ? `Send Money from ${p.name}`
+                : walletAction === 'withdraw'
+                  ? p.tier === 'FRANCHISE'
+                    ? `Withdraw from ${p.name}`
+                    : `Return Money to Parent`
+                  : walletAction === 'hold'
+                    ? `Hold Money — ${p.name}`
+                    : walletAction === 'release-hold'
+                      ? `Release Held Money — ${p.name}`
+                      : `Repay Loan — ${p.name}`
+        }
+        onClose={() => setWalletAction(null)}
+      >
         <form onSubmit={(e) => void handleWalletSubmit(e)}>
-          <Input label={`Amount (${effectiveCurrency} minor units)`} type="number" required value={walletAmount} onChange={(e) => setWalletAmount(e.target.value)} />
+          {p.wallet ? (
+            <div className="isp-info-box" style={{ marginBottom: 12 }}>
+              Ready to Use: <strong>{formatMinor(p.wallet.availableBalanceMinor, effectiveCurrency)}</strong>
+              {bigIntOrZero(p.wallet.loanBalanceMinor) > 0n ? (
+                <>
+                  {' '}· Loan: <strong>{formatMinor(p.wallet.loanBalanceMinor, effectiveCurrency)}</strong>
+                </>
+              ) : null}
+              {bigIntOrZero(p.wallet.heldBalanceMinor) > 0n ? (
+                <>
+                  {' '}· On Hold: <strong>{formatMinor(p.wallet.heldBalanceMinor, effectiveCurrency)}</strong>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          {walletAction === 'deposit' ? (
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--isp-text-muted)' }}>
+              Cash is added right away. Any amount owed back is cleared first; loans are only repaid when you choose.
+            </p>
+          ) : walletAction === 'withdraw' && bigIntOrZero(p.wallet?.loanBalanceMinor) > 0n ? (
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--isp-text-muted)' }}>
+              You can only withdraw extra money above the loan balance.
+            </p>
+          ) : walletAction === 'repay-loan' ? (
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--isp-text-muted)' }}>
+              Uses Ready to Use money to pay back part or all of the loan balance.
+            </p>
+          ) : null}
           {walletAction === 'admin-credit' ? (
             <Select
-              label="Credit Kind"
+              label="Type"
               value={creditKind}
               onChange={(e) => setCreditKind(e.target.value as 'PROMO' | 'LOAN')}
               options={[
-                { value: 'PROMO', label: 'Promo (expense)' },
-                { value: 'LOAN', label: 'Loan (receivable)' },
+                { value: 'LOAN', label: 'Loan (tagged, cannot withdraw below loan)' },
+                { value: 'PROMO', label: 'Bonus Credit (free credit, no repayment)' },
               ]}
             />
           ) : null}
           {walletAction === 'transfer' ? (
             <Select
-              label={`Direct Child ${p.tier === 'FRANCHISE' ? 'Dealer' : 'Sub-Dealer'}`}
+              label={`Send To (${p.tier === 'FRANCHISE' ? 'Dealer' : 'Sub-Dealer'})`}
               required
               value={transferToId}
               onChange={(e) => setTransferToId(e.target.value)}
               options={[
-                { value: '', label: 'Select direct child…' },
+                { value: '', label: 'Select a partner…' },
                 ...children.map((x) => ({ value: x.id, label: `${x.name} (${x.code})` })),
               ]}
             />
           ) : null}
-          <Input label="Description" value={walletDesc} onChange={(e) => setWalletDesc(e.target.value)} />
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setWalletAction(null)}>Cancel</Button>
-            <Button type="submit">Submit</Button>
+          <Input
+            label={`Amount (${effectiveCurrency})`}
+            type="text"
+            inputMode="decimal"
+            placeholder="e.g. 100 or 50.25"
+            required
+            value={walletAmount}
+            onChange={(e) => setWalletAmount(e.target.value)}
+          />
+          <Input label="Note (optional)" placeholder="e.g. Cash collected on Monday" value={walletDesc} onChange={(e) => setWalletDesc(e.target.value)} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+            <Button type="button" variant="ghost" onClick={() => setWalletAction(null)}>Cancel</Button>
+            <Button type="submit" disabled={walletBusy}>{walletBusy ? 'Saving…' : 'Save'}</Button>
           </div>
         </form>
       </Modal>
