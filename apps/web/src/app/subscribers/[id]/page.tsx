@@ -249,6 +249,30 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
     queryKey: ['subscribers', 'profile', id],
     queryFn: async () => (await api.get<{ data: ProfileData }>(`/subscribers/${id}`)).data,
   });
+  const ownerPartnerRef = query.data?.header.partnerRef ?? null;
+  const partnerControlsQuery = useQuery({
+    queryKey: ['partners', 'controls', ownerPartnerRef],
+    enabled: Boolean(ownerPartnerRef),
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: {
+            controls: {
+              allowCreateCustomer: boolean;
+              allowDeleteCustomer: boolean;
+              allowSetPackage: boolean;
+              allowCustomExpiry: boolean;
+              allowConnectionStatus: boolean;
+            };
+          };
+        }>(`/partners/${ownerPartnerRef}/controls`)
+      ).data.controls,
+  });
+  const partnerControls = ownerPartnerRef ? partnerControlsQuery.data ?? null : null;
+  const allowDeleteCustomer = !ownerPartnerRef || Boolean(partnerControls?.allowDeleteCustomer);
+  const allowSetPackage = !ownerPartnerRef || Boolean(partnerControls?.allowSetPackage);
+  const allowCustomExpiry = !ownerPartnerRef || Boolean(partnerControls?.allowCustomExpiry);
+  const allowConnectionStatus = !ownerPartnerRef || Boolean(partnerControls?.allowConnectionStatus);
   const partnersQuery = useQuery({
     queryKey: ['partners', 'for-sub-profile'],
     enabled: editOpen || trustOpen,
@@ -737,7 +761,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                 Edit
               </Button>
             ) : null}
-            {perms.has('subscriber.subscriber.update') ? (
+            {perms.has('subscriber.subscriber.update') && allowDeleteCustomer ? (
               <Button type="button" size="sm" variant="danger" onClick={() => void handleDeleteSubscriber()}>
                 Delete
               </Button>
@@ -861,7 +885,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
       {tab === 'services' ? (
         <div>
           <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-            {perms.has('subscriber.service.activate') ? (
+            {perms.has('subscriber.service.activate') && allowSetPackage ? (
               <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
                 + Add Service
               </Button>
@@ -887,7 +911,9 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                       <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
                         <span>Monthly: <strong>{formatMinor(s.agreedMonthlyMinor, s.currency)}</strong></span>
                         <span>Expires: <strong>{s.currentPeriodEnd ? new Date(s.currentPeriodEnd).toLocaleDateString() : 'Not started yet'}</strong></span>
-                        <span>Connection: <strong>{provisionLabel(s.provisionStatus)}</strong></span>
+                        {allowConnectionStatus ? (
+                          <span>Connection: <strong>{provisionLabel(s.provisionStatus)}</strong></span>
+                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -1204,38 +1230,40 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
       {/* Activate Service Modal — default or custom expiry date+time, Paid or Unpaid (Trust) */}
       <Modal open={Boolean(activateTargetId)} title="Activate Customer" onClose={() => setActivateTargetId(null)}>
         <form onSubmit={(e) => void handleConfirmActivate(e)}>
-          <div className="isp-field">
-            <span className="isp-label">Expiry</span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Button
-                type="button"
-                size="sm"
-                variant={activateExpiryMode === 'default' ? 'primary' : 'secondary'}
-                onClick={() => setActivateExpiryMode('default')}
-              >
-                Default Period
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={activateExpiryMode === 'custom' ? 'primary' : 'secondary'}
-                onClick={() => {
-                  setActivateExpiryMode('custom');
-                  if (!activateCustomExpiry) {
-                    const d = new Date(Date.now() + 30 * 86_400_000);
-                    const pad = (n: number) => String(n).padStart(2, '0');
-                    setActivateCustomExpiry(
-                      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
-                    );
-                  }
-                }}
-              >
-                Custom Expiry Date &amp; Time
-              </Button>
+          {allowCustomExpiry ? (
+            <div className="isp-field">
+              <span className="isp-label">Expiry</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activateExpiryMode === 'default' ? 'primary' : 'secondary'}
+                  onClick={() => setActivateExpiryMode('default')}
+                >
+                  Default Period
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activateExpiryMode === 'custom' ? 'primary' : 'secondary'}
+                  onClick={() => {
+                    setActivateExpiryMode('custom');
+                    if (!activateCustomExpiry) {
+                      const d = new Date(Date.now() + 30 * 86_400_000);
+                      const pad = (n: number) => String(n).padStart(2, '0');
+                      setActivateCustomExpiry(
+                        `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+                      );
+                    }
+                  }}
+                >
+                  Custom Expiry Date &amp; Time
+                </Button>
+              </div>
             </div>
-          </div>
+          ) : null}
 
-          {activateExpiryMode === 'default' ? (
+          {!allowCustomExpiry || activateExpiryMode === 'default' ? (
             <>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
                 {[

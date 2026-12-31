@@ -182,7 +182,6 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const controlsQuery = useQuery({
     queryKey: ['partners', 'controls', id],
-    enabled: tab === 'controls',
     queryFn: async () =>
       (
         await api.get<{
@@ -873,11 +872,33 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       {tab === 'downline' ? (
         <div>
           {canCreate && childTier ? (
-            <div style={{ marginBottom: 10 }}>
-              <Button type="button" size="sm" onClick={() => setChildOpen(true)}>
-                + Add {tierLabel(childTier)}
-              </Button>
-            </div>
+            (() => {
+              const ctrl = controlsQuery.data?.controls;
+              const usage = controlsQuery.data?.usage;
+              const isDealerChild = childTier === 'DEALER';
+              const allowed = !ctrl || (isDealerChild ? ctrl.allowCreateDealer : ctrl.allowCreateSubDealer);
+              const limitFull =
+                ctrl && usage
+                  ? isDealerChild
+                    ? ctrl.limitDealersEnabled && typeof ctrl.maxDealers === 'number' && usage.dealers >= ctrl.maxDealers
+                    : ctrl.limitSubDealersEnabled && typeof ctrl.maxSubDealers === 'number' && usage.subDealers >= ctrl.maxSubDealers
+                  : false;
+              if (!allowed) return null;
+              if (limitFull) {
+                return (
+                  <div className="isp-info-box" style={{ marginBottom: 10 }}>
+                    {tierLabel(childTier)} limit reached. Increase the limit in <strong>Permissions &amp; Limits</strong> to add more.
+                  </div>
+                );
+              }
+              return (
+                <div style={{ marginBottom: 10 }}>
+                  <Button type="button" size="sm" onClick={() => setChildOpen(true)}>
+                    + Add {tierLabel(childTier)}
+                  </Button>
+                </div>
+              );
+            })()
           ) : null}
           <Table
             rows={children}
