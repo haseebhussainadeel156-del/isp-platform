@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Badge, Button, Input, Modal, Select, useToast } from '@isp/ui';
 import { api } from '@/lib/api';
+import { formatMinor, parseMoneyToMinor } from '@/lib/money';
 
 export type PartnerTier = 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
 export type PartnerStatus = 'ACTIVE' | 'SUSPENDED' | 'INACTIVE';
@@ -147,7 +148,11 @@ export function PartnerFormModal({
       setAddress(partner.address ?? '');
       setBranchId(partner.branchId ?? '');
       setMembershipId(partner.membershipId ?? '');
-      setIouCapMinor(partner.wallet?.iouCapMinor ?? '0');
+      setIouCapMinor(
+        partner.wallet?.iouCapMinor && partner.wallet.iouCapMinor !== '0'
+          ? formatMinor(partner.wallet.iouCapMinor).replace(/,/g, '')
+          : '0',
+      );
       setNotes(partner.notes ?? '');
     } else {
       setTier(initialTier);
@@ -182,6 +187,17 @@ export function PartnerFormModal({
     e.preventDefault();
     setSaving(true);
     try {
+      const capTrimmed = iouCapMinor.trim();
+      let capMinor = '0';
+      if (capTrimmed && capTrimmed !== '0') {
+        const parsed = parseMoneyToMinor(capTrimmed);
+        if (!parsed) {
+          toast.push('Please enter a valid limit amount (for example 0 or 500.00).', 'error');
+          setSaving(false);
+          return;
+        }
+        capMinor = parsed;
+      }
       const common = {
         name: name.trim(),
         status,
@@ -197,7 +213,7 @@ export function PartnerFormModal({
         notes: strOrNull(notes),
         ...(canReadBranches ? { branchId: branchId || null } : {}),
         ...(canReadStaff ? { membershipId: membershipId || null } : {}),
-        iouCapMinor: iouCapMinor.trim() || '0',
+        iouCapMinor: capMinor,
       };
 
       if (mode === 'edit' && partner) {
@@ -232,31 +248,20 @@ export function PartnerFormModal({
         {/* 1. Identity & Hierarchy */}
         <div className="isp-form-section">
           <h3 className="isp-form-section-title">
-            <span>1. Business Identity &amp; Hierarchy</span>
-            <Badge tone="info">{currency}</Badge>
+            <span>1. Business Details</span>
+            <span style={{ display: 'flex', gap: 6 }}>
+              <Badge tone="neutral">{tierLabel(tier)}</Badge>
+              <Badge tone="info">{currency}</Badge>
+            </span>
           </h3>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10 }}>
-            <Select
-              label="Tier (Model A) *"
-              disabled={mode === 'edit'}
-              value={tier}
-              onChange={(e) => {
-                setTier(e.target.value as PartnerTier);
-                setParentPartnerId('');
-              }}
-              options={[
-                { value: 'FRANCHISE', label: 'Franchise (top-level under ISP)' },
-                { value: 'DEALER', label: 'Dealer (under a Franchise)' },
-                { value: 'SUB_DEALER', label: 'Sub-Dealer (under a Dealer)' },
-              ]}
-            />
             <Select
               label="Status *"
               value={status}
               onChange={(e) => setStatus(e.target.value as PartnerStatus)}
               options={[
                 { value: 'ACTIVE', label: 'Active' },
-                { value: 'SUSPENDED', label: 'Suspended' },
+                { value: 'SUSPENDED', label: 'Paused' },
                 { value: 'INACTIVE', label: 'Inactive' },
               ]}
             />
@@ -392,12 +397,13 @@ export function PartnerFormModal({
               </div>
             )}
             <Input
-              label={`Wallet IOU Cap (${currency} minor)`}
-              type="number"
-              min={0}
+              label={`Max Owed Back Limit (${currency})`}
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 0 or 500.00"
               value={iouCapMinor}
               onChange={(e) => setIouCapMinor(e.target.value)}
-              helperText="0 = uncapped (C-17 clawback cap)"
+              helperText="0 = no limit"
             />
           </div>
         </div>
