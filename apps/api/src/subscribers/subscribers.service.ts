@@ -2005,7 +2005,7 @@ export class SubscribersService {
 
       const [activeServices, invoiceCount, paymentCount, journalCount, noticeCount] = await Promise.all([
         tx.subscriberService.count({
-          where: { tenantId: auth.tenantId!, subscriberId: id, status: { not: 'DRAFT' } },
+          where: { tenantId: auth.tenantId!, subscriberId: id, status: { notIn: ['DRAFT', 'TERMINATED'] } },
         }),
         tx.invoice.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
         tx.payment.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
