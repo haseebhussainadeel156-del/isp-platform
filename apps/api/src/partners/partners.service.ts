@@ -160,7 +160,7 @@ export class PartnersService {
           ...(auth.branchId ? { branchId: auth.branchId } : {}),
           ...(auth.partnerScopeIds ? { id: { in: auth.partnerScopeIds } } : {}),
         },
-        include: { wallet: { select: { id: true, currency: true, availableBalanceMinor: true, pendingBalanceMinor: true, heldBalanceMinor: true, iouBalanceMinor: true, iouCapMinor: true } } },
+        include: { wallet: { select: { id: true, currency: true, availableBalanceMinor: true, pendingBalanceMinor: true, heldBalanceMinor: true, iouBalanceMinor: true, iouCapMinor: true, loanBalanceMinor: true } } },
         orderBy: [{ tier: 'asc' }, { name: 'asc' }],
       });
       return {
@@ -175,6 +175,7 @@ export class PartnersService {
                 heldBalanceMinor: p.wallet.heldBalanceMinor.toString(),
                 iouBalanceMinor: p.wallet.iouBalanceMinor.toString(),
                 iouCapMinor: p.wallet.iouCapMinor.toString(),
+                loanBalanceMinor: p.wallet.loanBalanceMinor.toString(),
               }
             : null,
         })),
@@ -312,6 +313,7 @@ export class PartnersService {
                 heldBalanceMinor: partner.wallet.heldBalanceMinor.toString(),
                 iouBalanceMinor: partner.wallet.iouBalanceMinor.toString(),
                 iouCapMinor: partner.wallet.iouCapMinor.toString(),
+                loanBalanceMinor: partner.wallet.loanBalanceMinor.toString(),
               }
             : null,
         },

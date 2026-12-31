@@ -7,6 +7,7 @@ import { Badge, Button, Card, ErrorState, Input, Modal, Select, Table, useToast 
 import { AppShell } from '@/components/AppShell';
 import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
+import { formatMinor } from '@/lib/money';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface PartnerRow extends PartnerFormData {
@@ -18,6 +19,7 @@ interface PartnerRow extends PartnerFormData {
     heldBalanceMinor: string;
     iouBalanceMinor: string;
     iouCapMinor?: string;
+    loanBalanceMinor?: string;
   } | null;
 }
 
@@ -203,9 +205,14 @@ function PartnerTierListContent({
           <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: 'var(--isp-success)' }}>{activeCount}</div>
         </Card>
         <Card>
-          <div className="isp-detail-label">Combined Wallet Balance</div>
+          <div className="isp-detail-label">Combined Ready Balance</div>
           <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
-            {tenantCurrency} {totalWallet}
+            {formatMinor(totalWallet, tenantCurrency)}
+          </div>
+          <div style={{ fontSize: 11, marginTop: 2 }}>
+            <Link href="/wallets" style={{ color: 'var(--isp-primary)' }}>
+              Open Wallets →
+            </Link>
           </div>
         </Card>
         {childTier ? (
@@ -318,17 +325,30 @@ function PartnerTierListContent({
                 : []),
               {
                 key: 'wallet',
-                header: 'Wallet Available',
+                header: 'Wallet Balance',
                 render: (p) =>
                   p.wallet ? (
-                    <div>
-                      <strong>
-                        {p.wallet.currency} {p.wallet.availableBalanceMinor}
-                      </strong>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <strong>{formatMinor(p.wallet.availableBalanceMinor, p.wallet.currency)}</strong>
+                      {p.wallet.pendingBalanceMinor !== '0' ? (
+                        <span style={{ fontSize: 11, color: 'var(--isp-text-muted)' }}>
+                          Pending: {formatMinor(p.wallet.pendingBalanceMinor)}
+                        </span>
+                      ) : null}
+                      {p.wallet.heldBalanceMinor !== '0' ? (
+                        <span style={{ fontSize: 11, color: 'var(--isp-warning, #b45309)' }}>
+                          On hold: {formatMinor(p.wallet.heldBalanceMinor)}
+                        </span>
+                      ) : null}
                       {p.wallet.iouBalanceMinor !== '0' ? (
-                        <div style={{ fontSize: 11, color: 'var(--isp-danger)' }}>
-                          IOU: {p.wallet.iouBalanceMinor}
-                        </div>
+                        <span style={{ fontSize: 11, color: 'var(--isp-danger)' }}>
+                          Owed back: {formatMinor(p.wallet.iouBalanceMinor)}
+                        </span>
+                      ) : null}
+                      {p.wallet.loanBalanceMinor && p.wallet.loanBalanceMinor !== '0' ? (
+                        <span style={{ fontSize: 11, color: 'var(--isp-warning, #b45309)' }}>
+                          Loan: {formatMinor(p.wallet.loanBalanceMinor)}
+                        </span>
                       ) : null}
                     </div>
                   ) : (

@@ -17,3 +17,6 @@
 
 ## Verification
 - Never run `build`, `typecheck`, `lint`, or tests automatically. The user will run them and report back any errors to fix.
+
+## Plain Language UI
+- This application is used by non-technical people. Always use simple, everyday words in UI labels, buttons, badges, helper text, and error messages (avoid accounting/engineering jargon like "minor units", "IOU clawback", "entry group", or raw enum names).

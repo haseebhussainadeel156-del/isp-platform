@@ -83,6 +83,7 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
         { href: '/partners/tree', label: 'Hierarchy Tree' },
       ],
     },
+    { href: '/wallets', label: 'Wallets', show: inTenant && perms.has('partner.wallet.read') },
     { href: '/billing', label: t.nav.billing, show: inTenant && perms.has('billing.invoice.read') },
     { href: '/payments', label: t.nav.payments, show: inTenant && perms.has('billing.payment.read') },
     { href: '/ledger', label: t.nav.ledger, show: inTenant && perms.has('finance.journal.read') },
