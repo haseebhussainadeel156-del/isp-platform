@@ -259,6 +259,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
           data: {
             controls: {
               allowCreateCustomer: boolean;
+              allowEditCustomer?: boolean;
               allowDeleteCustomer: boolean;
               allowSetPackage: boolean;
               allowCustomExpiry: boolean;
@@ -269,6 +270,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
       ).data.controls,
   });
   const partnerControls = ownerPartnerRef ? partnerControlsQuery.data ?? null : null;
+  const allowEditCustomer = !ownerPartnerRef || Boolean(partnerControls?.allowEditCustomer);
   const allowDeleteCustomer = !ownerPartnerRef || Boolean(partnerControls?.allowDeleteCustomer);
   const allowSetPackage = !ownerPartnerRef || Boolean(partnerControls?.allowSetPackage);
   const allowCustomExpiry = !ownerPartnerRef || Boolean(partnerControls?.allowCustomExpiry);
@@ -756,7 +758,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                   </Button>
                 ))
               : null}
-            {perms.has('subscriber.subscriber.update') ? (
+            {perms.has('subscriber.subscriber.update') && allowEditCustomer ? (
               <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
                 Edit
               </Button>

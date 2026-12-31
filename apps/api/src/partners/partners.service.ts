@@ -44,13 +44,11 @@ export function partnerControlsSettingKey(partnerId: string): string {
 
 export const partnerControlsSchema = z.object({
   allowCreateCustomer: z.boolean().default(false),
+  allowEditCustomer: z.boolean().default(false),
   allowDeleteCustomer: z.boolean().default(false),
   allowSetPackage: z.boolean().default(false),
   allowCustomExpiry: z.boolean().default(false),
   allowConnectionStatus: z.boolean().default(false),
-  allowMacLock: z.boolean().default(false),
-  allowIpLock: z.boolean().default(false),
-  allowSms: z.boolean().default(false),
   allowCreateDealer: z.boolean().default(false),
   allowDeleteDealer: z.boolean().default(false),
   allowCreateSubDealer: z.boolean().default(false),
@@ -68,13 +66,11 @@ export type PartnerControls = z.infer<typeof partnerControlsSchema>;
 
 export const DEFAULT_PARTNER_CONTROLS: PartnerControls = {
   allowCreateCustomer: false,
+  allowEditCustomer: false,
   allowDeleteCustomer: false,
   allowSetPackage: false,
   allowCustomExpiry: false,
   allowConnectionStatus: false,
-  allowMacLock: false,
-  allowIpLock: false,
-  allowSms: false,
   allowCreateDealer: false,
   allowDeleteDealer: false,
   allowCreateSubDealer: false,

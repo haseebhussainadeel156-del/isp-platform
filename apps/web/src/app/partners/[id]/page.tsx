@@ -188,13 +188,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           data: {
             controls: {
               allowCreateCustomer: boolean;
+              allowEditCustomer: boolean;
               allowDeleteCustomer: boolean;
               allowSetPackage: boolean;
               allowCustomExpiry: boolean;
               allowConnectionStatus: boolean;
-              allowMacLock: boolean;
-              allowIpLock: boolean;
-              allowSms: boolean;
               allowCreateDealer: boolean;
               allowDeleteDealer: boolean;
               allowCreateSubDealer: boolean;
@@ -214,13 +212,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const [ctrlForm, setCtrlForm] = React.useState<{
     allowCreateCustomer: boolean;
+    allowEditCustomer: boolean;
     allowDeleteCustomer: boolean;
     allowSetPackage: boolean;
     allowCustomExpiry: boolean;
     allowConnectionStatus: boolean;
-    allowMacLock: boolean;
-    allowIpLock: boolean;
-    allowSms: boolean;
     allowCreateDealer: boolean;
     allowDeleteDealer: boolean;
     allowCreateSubDealer: boolean;
@@ -234,13 +230,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
     applyToSubPartners: boolean;
   }>({
     allowCreateCustomer: false,
+    allowEditCustomer: false,
     allowDeleteCustomer: false,
     allowSetPackage: false,
     allowCustomExpiry: false,
     allowConnectionStatus: false,
-    allowMacLock: false,
-    allowIpLock: false,
-    allowSms: false,
     allowCreateDealer: false,
     allowDeleteDealer: false,
     allowCreateSubDealer: false,
@@ -1329,154 +1323,245 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                 </p>
               </div>
 
-              <div style={{ display: 'grid', gap: 10 }}>
-                {(
-                  [
-                    ['allowCreateCustomer', 'Create Customer'],
-                    ['allowDeleteCustomer', 'Delete Customer'],
-                    ['allowSetPackage', 'Set / Change Package'],
-                    ['allowCustomExpiry', 'Allow Custom Expiry'],
-                    ['allowConnectionStatus', 'View Connection Status'],
-                    ['allowMacLock', 'MAC Lock'],
-                    ['allowIpLock', 'IP Lock'],
-                    ['allowSms', 'Send Customer SMS'],
-                    ['allowCreateDealer', 'Create Dealer'],
-                    ['allowDeleteDealer', 'Delete Dealer'],
-                    ['allowCreateSubDealer', 'Create Sub-Dealer'],
-                    ['allowDeleteSubDealer', 'Delete Sub-Dealer'],
-                  ] as const
-                ).map(([key, label]) => {
-                  const on = ctrlForm[key];
-                  return (
-                    <div
-                      key={key}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '8px 12px',
-                        borderRadius: 8,
-                        border: '1px solid var(--isp-border)',
-                      }}
-                    >
-                      <span style={{ fontSize: 14, fontWeight: 500 }}>{label}</span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={!canUpdate}
-                        variant={on ? 'primary' : 'secondary'}
-                        onClick={() => setCtrlForm((prev) => ({ ...prev, [key]: !prev[key] }))}
-                      >
-                        {on ? 'On' : 'Off'}
-                      </Button>
-                    </div>
-                  );
-                })}
-
-                <div
-                  style={{
-                    marginTop: 6,
-                    paddingTop: 12,
-                    borderTop: '1px solid var(--isp-border)',
-                    display: 'grid',
-                    gap: 10,
-                  }}
-                >
-                  {(
-                    [
-                      ['limitCustomersEnabled', 'maxCustomers', 'Customer Limit', controlsQuery.data?.usage.customers ?? 0],
-                      ['limitDealersEnabled', 'maxDealers', 'Dealer Limit', controlsQuery.data?.usage.dealers ?? 0],
-                      ['limitSubDealersEnabled', 'maxSubDealers', 'Sub-Dealer Limit', controlsQuery.data?.usage.subDealers ?? 0],
-                    ] as const
-                  ).map(([toggleKey, maxKey, label, used]) => {
-                    const enabled = ctrlForm[toggleKey];
-                    const maxVal = ctrlForm[maxKey];
-                    return (
-                      <div
-                        key={toggleKey}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          flexWrap: 'wrap',
-                          gap: 10,
-                          padding: '10px 12px',
-                          borderRadius: 8,
-                          border: '1px solid var(--isp-border)',
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontSize: 14, fontWeight: 500 }}>{label}</div>
-                          <div style={{ fontSize: 12, color: 'var(--isp-text-muted)' }}>
-                            Currently using: <strong>{used}</strong>
-                            {enabled && typeof maxVal === 'number' ? ` / ${maxVal}` : ' (no limit)'}
+              <div style={{ display: 'grid', gap: 16 }}>
+                {/* Customers */}
+                <div>
+                  <h3 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 700, color: 'var(--isp-text-muted)', textTransform: 'uppercase' }}>
+                    Customers
+                  </h3>
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {(
+                      [
+                        ['allowCreateCustomer', 'Create Customer', 'Allow adding new customers under this partner.'],
+                        ['allowEditCustomer', 'Edit Customer', 'Allow editing customer details.'],
+                        ['allowDeleteCustomer', 'Delete Customer', 'Show Delete button for empty/closed customers.'],
+                        ['allowCustomExpiry', 'Custom Expiry Date & Time', 'Allow picking an exact expiry date & time when activating.'],
+                        ['allowConnectionStatus', 'View Connection Status', 'Show connection status on customer service cards.'],
+                      ] as const
+                    ).map(([key, label, hint]) => {
+                      const on = ctrlForm[key];
+                      return (
+                        <div
+                          key={key}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            border: '1px solid var(--isp-border)',
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: 14, fontWeight: 500 }}>{label}</div>
+                            <div style={{ fontSize: 11, color: 'var(--isp-text-muted)' }}>{hint}</div>
                           </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <Button
                             type="button"
                             size="sm"
                             disabled={!canUpdate}
-                            variant={enabled ? 'primary' : 'secondary'}
-                            onClick={() => setCtrlForm((prev) => ({ ...prev, [toggleKey]: !prev[toggleKey] }))}
+                            variant={on ? 'primary' : 'secondary'}
+                            onClick={() => setCtrlForm((prev) => ({ ...prev, [key]: !prev[key] }))}
                           >
-                            {enabled ? 'On' : 'Off'}
+                            {on ? 'On' : 'Off'}
                           </Button>
-                          {enabled ? (
-                            <input
-                              type="number"
-                              min={0}
-                              disabled={!canUpdate}
-                              placeholder="e.g. 100"
-                              value={maxVal ?? ''}
-                              onChange={(e) =>
-                                setCtrlForm((prev) => ({
-                                  ...prev,
-                                  [maxKey]: e.target.value === '' ? null : Math.max(0, Number(e.target.value)),
-                                }))
-                              }
-                              style={{
-                                width: 110,
-                                padding: '6px 8px',
-                                borderRadius: 6,
-                                border: '1px solid var(--isp-border)',
-                              }}
-                            />
-                          ) : null}
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
 
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid var(--isp-primary)',
-                    background: 'var(--isp-bg-subtle, rgba(0,0,0,0.02))',
-                    marginTop: 4,
-                  }}
-                >
+                {/* Packages */}
+                <div>
+                  <h3 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 700, color: 'var(--isp-text-muted)', textTransform: 'uppercase' }}>
+                    Packages &amp; Prices
+                  </h3>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--isp-border)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 500 }}>Assign / Change Package</div>
+                      <div style={{ fontSize: 11, color: 'var(--isp-text-muted)' }}>Show the + Add Service button on customer profiles.</div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!canUpdate}
+                      variant={ctrlForm.allowSetPackage ? 'primary' : 'secondary'}
+                      onClick={() => setCtrlForm((prev) => ({ ...prev, allowSetPackage: !prev.allowSetPackage }))}
+                    >
+                      {ctrlForm.allowSetPackage ? 'On' : 'Off'}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Downline (tier-aware) */}
+                {p.tier !== 'SUB_DEALER' ? (
                   <div>
-                    <div style={{ fontSize: 14, fontWeight: 600 }}>Apply to Sub-Partners</div>
-                    <div style={{ fontSize: 12, color: 'var(--isp-text-muted)' }}>
-                      Copies these same switches and limits to all Dealers &amp; Sub-Dealers under this partner when you save.
+                    <h3 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 700, color: 'var(--isp-text-muted)', textTransform: 'uppercase' }}>
+                      Downline Partners
+                    </h3>
+                    <div style={{ display: 'grid', gap: 8 }}>
+                      {(p.tier === 'FRANCHISE'
+                        ? ([
+                            ['allowCreateDealer', 'Create Dealer', 'Allow adding Dealers under this Franchise.'],
+                            ['allowDeleteDealer', 'Delete Dealer', 'Allow removing empty Dealers.'],
+                          ] as const)
+                        : ([
+                            ['allowCreateSubDealer', 'Create Sub-Dealer', 'Allow adding Sub-Dealers under this Dealer.'],
+                            ['allowDeleteSubDealer', 'Delete Sub-Dealer', 'Allow removing empty Sub-Dealers.'],
+                          ] as const)
+                      ).map(([key, label, hint]) => {
+                        const on = ctrlForm[key];
+                        return (
+                          <div
+                            key={key}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '8px 12px',
+                              borderRadius: 8,
+                              border: '1px solid var(--isp-border)',
+                            }}
+                          >
+                            <div>
+                              <div style={{ fontSize: 14, fontWeight: 500 }}>{label}</div>
+                              <div style={{ fontSize: 11, color: 'var(--isp-text-muted)' }}>{hint}</div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={!canUpdate}
+                              variant={on ? 'primary' : 'secondary'}
+                              onClick={() => setCtrlForm((prev) => ({ ...prev, [key]: !prev[key] }))}
+                            >
+                              {on ? 'On' : 'Off'}
+                            </Button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={!canUpdate}
-                    variant={ctrlForm.applyToSubPartners ? 'primary' : 'secondary'}
-                    onClick={() => setCtrlForm((prev) => ({ ...prev, applyToSubPartners: !prev.applyToSubPartners }))}
-                  >
-                    {ctrlForm.applyToSubPartners ? 'On' : 'Off'}
-                  </Button>
+                ) : null}
+
+                {/* Real Limits (tier-aware) */}
+                <div>
+                  <h3 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 700, color: 'var(--isp-text-muted)', textTransform: 'uppercase' }}>
+                    Limits
+                  </h3>
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {(
+                      [
+                        ['limitCustomersEnabled', 'maxCustomers', 'Max Customers', controlsQuery.data?.usage.customers ?? 0],
+                        ...(p.tier === 'FRANCHISE'
+                          ? [['limitDealersEnabled', 'maxDealers', 'Max Dealers', controlsQuery.data?.usage.dealers ?? 0] as const]
+                          : []),
+                        ...(p.tier === 'DEALER'
+                          ? [['limitSubDealersEnabled', 'maxSubDealers', 'Max Sub-Dealers', controlsQuery.data?.usage.subDealers ?? 0] as const]
+                          : []),
+                      ] as const
+                    ).map(([toggleKey, maxKey, label, used]) => {
+                      const enabled = ctrlForm[toggleKey];
+                      const maxVal = ctrlForm[maxKey];
+                      return (
+                        <div
+                          key={toggleKey}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 10,
+                            padding: '10px 12px',
+                            borderRadius: 8,
+                            border: '1px solid var(--isp-border)',
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: 14, fontWeight: 500 }}>{label}</div>
+                            <div style={{ fontSize: 12, color: 'var(--isp-text-muted)' }}>
+                              Currently using: <strong>{used}</strong>
+                              {enabled && typeof maxVal === 'number' ? ` / ${maxVal}` : ' (no limit)'}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={!canUpdate}
+                              variant={enabled ? 'primary' : 'secondary'}
+                              onClick={() => setCtrlForm((prev) => ({ ...prev, [toggleKey]: !prev[toggleKey] }))}
+                            >
+                              {enabled ? 'On' : 'Off'}
+                            </Button>
+                            {enabled ? (
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={!canUpdate}
+                                placeholder="e.g. 100"
+                                value={maxVal ?? ''}
+                                onChange={(e) =>
+                                  setCtrlForm((prev) => ({
+                                    ...prev,
+                                    [maxKey]: e.target.value === '' ? null : Math.max(0, Number(e.target.value)),
+                                  }))
+                                }
+                                style={{
+                                  width: 110,
+                                  padding: '6px 8px',
+                                  borderRadius: 6,
+                                  border: '1px solid var(--isp-border)',
+                                }}
+                              />
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {p.tier !== 'SUB_DEALER' ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      border: '1px solid var(--isp-primary)',
+                      background: 'var(--isp-bg-subtle, rgba(0,0,0,0.02))',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 600 }}>Apply to Sub-Partners</div>
+                      <div style={{ fontSize: 12, color: 'var(--isp-text-muted)' }}>
+                        Copies these same switches and limits to all partners below this one when you save.
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!canUpdate}
+                      variant={ctrlForm.applyToSubPartners ? 'primary' : 'secondary'}
+                      onClick={() => setCtrlForm((prev) => ({ ...prev, applyToSubPartners: !prev.applyToSubPartners }))}
+                    >
+                      {ctrlForm.applyToSubPartners ? 'On' : 'Off'}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
 
               {canUpdate ? (
