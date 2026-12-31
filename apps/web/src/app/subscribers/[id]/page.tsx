@@ -7,7 +7,54 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import { bigIntOrZero, formatMinor, parseMoneyToMinor } from '@/lib/money';
 import { useTenantCurrency } from '@/lib/useTenantCurrency';
+
+function subStatusLabel(s: string) {
+  if (s === 'PROSPECT') return 'New';
+  if (s === 'ACTIVE') return 'Active';
+  if (s === 'SUSPENDED') return 'Paused';
+  if (s === 'TERMINATED') return 'Closed';
+  return s;
+}
+
+function svcStatusLabel(s: string) {
+  if (s === 'DRAFT') return 'Draft';
+  if (s === 'PENDING_PROVISIONING') return 'Waiting';
+  if (s === 'ACTIVE') return 'Active';
+  if (s === 'SUSPENDED') return 'Paused';
+  if (s === 'TERMINATED') return 'Closed';
+  return s;
+}
+
+function provisionLabel(s: string) {
+  if (s === 'NOT_REQUESTED') return 'Not started';
+  if (s === 'QUEUED') return 'Waiting to start';
+  if (s === 'PROVISIONED') return 'Connected';
+  if (s === 'FAILED') return 'Needs attention';
+  return s.replace(/_/g, ' ');
+}
+
+function subTypeLabel(t: string) {
+  if (t === 'INDIVIDUAL') return 'Home / Individual';
+  if (t === 'BUSINESS') return 'Business';
+  return t;
+}
+
+function invStatusLabel(s: string) {
+  if (s === 'DRAFT') return 'Draft';
+  if (s === 'ISSUED') return 'Unpaid';
+  if (s === 'PARTIALLY_PAID') return 'Partly Paid';
+  if (s === 'PAID') return 'Paid';
+  if (s === 'VOID') return 'Cancelled';
+  return s;
+}
+
+function payMethodLabel(m: string) {
+  if (m === 'CASH') return 'Cash';
+  if (m === 'BANK_MANUAL') return 'Bank Transfer';
+  return m;
+}
 
 interface AddressObj {
   line1?: string;
@@ -162,6 +209,8 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     estimatedWholesaleMinor?: string;
     floorApplied?: boolean;
   } | null>(null);
+  const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [activateBusy, setActivateBusy] = React.useState(false);
 
   // Renew modal
   const [renewTarget, setRenewTarget] = React.useState<ProfileData['services'][number] | null>(null);
@@ -199,8 +248,38 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
   });
 
-  if (query.isLoading) return <LoadingState message="Loading subscriber profile…" />;
-  if (query.isError || !query.data) return <ErrorState message="Could not load subscriber profile." onRetry={() => void query.refetch()} />;
+  React.useEffect(() => {
+    if (!activateTargetId) {
+      setProrationPreview(null);
+      return;
+    }
+    const daysNum = Math.min(365, Math.max(1, Number(activateDays) || 30));
+    let cancelled = false;
+    setPreviewLoading(true);
+    const timer = setTimeout(() => {
+      void api
+        .post<{ data: NonNullable<typeof prorationPreview> }>(
+          `/subscribers/${id}/services/${activateTargetId}/activate`,
+          { days: daysNum, previewOnly: true, invoiceBehavior: activateInvoiceBehavior },
+        )
+        .then((res) => {
+          if (!cancelled) setProrationPreview(res.data);
+        })
+        .catch(() => {
+          if (!cancelled) setProrationPreview(null);
+        })
+        .finally(() => {
+          if (!cancelled) setPreviewLoading(false);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [id, activateTargetId, activateDays, activateInvoiceBehavior]);
+
+  if (query.isLoading) return <LoadingState message="Loading customer profile…" />;
+  if (query.isError || !query.data) return <ErrorState message="Could not load customer profile." onRetry={() => void query.refetch()} />;
 
   const p = query.data;
   const ov = p.overview;
@@ -291,6 +370,15 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
 
   async function handleAddService(e: React.FormEvent) {
     e.preventDefault();
+    let agreedMinor: string | undefined;
+    if (svcAgreedMinor.trim()) {
+      const parsed = parseMoneyToMinor(svcAgreedMinor);
+      if (!parsed) {
+        toast.push('Please enter a valid monthly price (for example 15 or 19.99).', 'error');
+        return;
+      }
+      agreedMinor = parsed;
+    }
     try {
       await api.post(`/subscribers/${id}/services`, {
         packageId: svcPkgId,
@@ -299,7 +387,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         connectionType: svcConnType,
         autoRenew: svcAutoRenew,
         requestActivation: svcReqAct,
-        ...(svcAgreedMinor.trim() ? { agreedMonthlyMinor: svcAgreedMinor.trim() } : {}),
+        ...(agreedMinor ? { agreedMonthlyMinor: agreedMinor } : {}),
       });
       setAddSvcOpen(false);
       setSvcPkgId('');
@@ -307,9 +395,9 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       setSvcCredential('');
       setSvcAgreedMinor('');
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('Service attached to subscriber.', 'success');
+      toast.push('Service added to customer.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Failed to add service', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not add service.', 'error');
     }
   }
 
@@ -318,7 +406,11 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
     setEditSvcUsername(svc.username);
     setEditSvcCredential('');
     setEditSvcConnType(svc.connectionType);
-    setEditSvcAgreedMinor(svc.agreedMonthlyMinor);
+    setEditSvcAgreedMinor(
+      svc.agreedMonthlyMinor && svc.agreedMonthlyMinor !== '0'
+        ? formatMinor(svc.agreedMonthlyMinor).replace(/,/g, '')
+        : '',
+    );
     setEditSvcAutoRenew(svc.autoRenew);
   }
 
@@ -335,35 +427,26 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         payload.credentialRef = editSvcCredential.trim();
       }
       if (editSvcAgreedMinor.trim()) {
-        payload.agreedMonthlyMinor = editSvcAgreedMinor.trim();
+        const parsed = parseMoneyToMinor(editSvcAgreedMinor);
+        if (!parsed) {
+          toast.push('Please enter a valid monthly price (for example 15 or 19.99).', 'error');
+          return;
+        }
+        payload.agreedMonthlyMinor = parsed;
       }
       await api.patch(`/subscribers/${id}/services/${editSvcTarget.id}`, payload);
       setEditSvcTarget(null);
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('PPPoE username & service details updated.', 'success');
+      toast.push('Service details updated.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Failed to update service', 'error');
-    }
-  }
-
-  async function handleProrationPreview() {
-    if (!activateTargetId) return;
-    try {
-      const res = (
-        await api.post<{ data: NonNullable<typeof prorationPreview> }>(
-          `/subscribers/${id}/services/${activateTargetId}/activate`,
-          { days: Number(activateDays) || 30, previewOnly: true, invoiceBehavior: activateInvoiceBehavior },
-        )
-      ).data;
-      setProrationPreview(res);
-    } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Preview failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not update service.', 'error');
     }
   }
 
   async function handleConfirmActivate(e: React.FormEvent) {
     e.preventDefault();
     if (!activateTargetId) return;
+    setActivateBusy(true);
     try {
       const res = (
         await api.post<{ data: { heldForPayment?: boolean; invoiceNumber?: string | null } }>(
@@ -376,14 +459,16 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push(
         res.heldForPayment
-          ? `Invoice ${res.invoiceNumber ?? ''} issued — provisioning held until paid.`
+          ? `Bill ${res.invoiceNumber ?? ''} sent — service will start once paid.`
           : res.invoiceNumber
-            ? `Service activation queued (draft invoice ${res.invoiceNumber} created).`
-            : 'Service activation queued.',
+            ? `Service started (draft bill ${res.invoiceNumber} created).`
+            : 'Service started.',
         'success',
       );
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Activation failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not activate service.', 'error');
+    } finally {
+      setActivateBusy(false);
     }
   }
 
@@ -413,13 +498,22 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
 
   async function handleTrustActivate(e: React.FormEvent) {
     e.preventDefault();
+    let retailMinor: string | undefined;
+    if (trustRetailMinor.trim()) {
+      const parsed = parseMoneyToMinor(trustRetailMinor);
+      if (!parsed) {
+        toast.push('Please enter a valid price (for example 15 or 19.99).', 'error');
+        return;
+      }
+      retailMinor = parsed;
+    }
     try {
       const res = (
         await api.post<{ data: { invoiceNumber?: string; warning?: string | null } }>('/trust/activate', {
           partnerId: trustPartnerId,
           subscriberId: id,
           packageId: trustPkgId,
-          ...(trustRetailMinor.trim() ? { retailPriceMinor: trustRetailMinor.trim() } : {}),
+          ...(retailMinor ? { retailPriceMinor: retailMinor } : {}),
           idempotencyKey: `trust:${id}:${trustPkgId}:${Date.now()}`,
         })
       ).data;
@@ -427,23 +521,28 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
       toast.push(
         res.warning
-          ? `Trust activated (${res.invoiceNumber ?? ''}). ${res.warning}`
-          : `Trust activation recorded (${res.invoiceNumber ?? ''}).`,
+          ? `Activated (${res.invoiceNumber ?? ''}). ${res.warning}`
+          : `Activated successfully (${res.invoiceNumber ?? ''}).`,
         res.warning ? 'info' : 'success',
       );
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Trust activation failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Activation failed.', 'error');
     }
   }
 
   async function handleRecordPayment(e: React.FormEvent) {
     e.preventDefault();
+    const minor = parseMoneyToMinor(payAmount);
+    if (!minor) {
+      toast.push('Please enter a valid payment amount (for example 100 or 50.25).', 'error');
+      return;
+    }
     try {
       await api.post('/payments', {
         subscriberId: id,
         partnerId: p.header.partnerRef ?? null,
         method: payMethod,
-        amountMinor: payAmount.trim(),
+        amountMinor: minor,
         currency: tenantCurrency,
         allocationStrategy: payStrategy,
         payerName: payPayer.trim() || null,
@@ -455,9 +554,9 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       setPayPayer('');
       setPayRef('');
       await qc.invalidateQueries({ queryKey: ['subscribers', 'profile', id] });
-      toast.push('Payment recorded and posted to ledger.', 'success');
+      toast.push('Payment saved.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Payment failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not save payment.', 'error');
     }
   }
 
@@ -502,60 +601,108 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
       </div>
 
       <Card>
-        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <h1 style={{ margin: 0, fontSize: 22 }}>{p.header.displayName}</h1>
-              <Badge tone="info">{p.header.reference}</Badge>
-              <Badge tone={p.header.status === 'ACTIVE' ? 'success' : p.header.status === 'SUSPENDED' ? 'warning' : p.header.status === 'TERMINATED' ? 'danger' : 'neutral'}>
-                {p.header.status}
+              <Badge tone="neutral">{p.header.reference}</Badge>
+              <Badge tone={p.header.status === 'ACTIVE' ? 'success' : p.header.status === 'SUSPENDED' ? 'warning' : p.header.status === 'TERMINATED' ? 'danger' : 'info'}>
+                {subStatusLabel(p.header.status)}
               </Badge>
             </div>
             <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
-              {p.header.phone} {p.header.email ? `· ${p.header.email}` : ''} · Partner:{' '}
-              {p.header.partner ? (
-                <Link href={`/partners/${p.header.partner.id}`} style={{ color: 'var(--isp-primary)', fontWeight: 600 }}>
-                  {p.header.partner.name} ({p.header.partner.tier})
-                </Link>
-              ) : (
-                <strong>Direct ISP</strong>
-              )}{' '}
-              · Services: {p.header.serviceSummary.total} total ({p.header.serviceSummary.active} active, {p.header.serviceSummary.pending} pending)
+              {p.header.phone}
+              {p.header.email ? ` · ${p.header.email}` : ''}
+              {p.header.branch ? ` · ${p.header.branch.name}` : ''}
+              {p.header.area ? ` · ${p.header.area.name}` : ''}
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-            <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
-              {p.header.dueSummaryPlaceholder.message} · Freshness: {new Date(p.header.freshnessAt).toLocaleTimeString()}
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {perms.has('subscriber.subscriber.update')
-                ? p.header.allowedCommands.map((cmd) => (
-                    <Button
-                      key={cmd}
-                      type="button"
-                      size="sm"
-                      variant={cmd === 'TERMINATE' ? 'danger' : cmd === 'ACTIVATE' || cmd === 'RECONNECT' ? 'primary' : 'secondary'}
-                      onClick={() => void runAccountCommand(cmd)}
-                    >
-                      {cmd === 'ACTIVATE' ? 'Activate Account' : cmd === 'RECONNECT' ? 'Reconnect Account' : cmd === 'SUSPEND' ? 'Suspend Account' : 'Terminate Account'}
-                    </Button>
-                  ))
-                : null}
-              {perms.has('subscriber.subscriber.update') ? (
-                <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
-                  Edit / Assign Partner
-                </Button>
-              ) : null}
-              {perms.has('subscriber.subscriber.update') ? (
-                <Button type="button" size="sm" variant="danger" onClick={() => void handleDeleteSubscriber()}>
-                  Delete
-                </Button>
-              ) : null}
-            </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {perms.has('billing.payment.create') ? (
+              <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
+                Record Payment
+              </Button>
+            ) : null}
+            {perms.has('subscriber.subscriber.update')
+              ? p.header.allowedCommands.map((cmd) => (
+                  <Button
+                    key={cmd}
+                    type="button"
+                    size="sm"
+                    variant={cmd === 'TERMINATE' ? 'danger' : cmd === 'ACTIVATE' || cmd === 'RECONNECT' ? 'primary' : 'secondary'}
+                    onClick={() => void runAccountCommand(cmd)}
+                  >
+                    {cmd === 'ACTIVATE' ? 'Activate' : cmd === 'RECONNECT' ? 'Reconnect' : cmd === 'SUSPEND' ? 'Pause' : 'Close Account'}
+                  </Button>
+                ))
+              : null}
+            {perms.has('subscriber.subscriber.update') ? (
+              <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
+                Edit
+              </Button>
+            ) : null}
+            {perms.has('subscriber.subscriber.update') ? (
+              <Button type="button" size="sm" variant="danger" onClick={() => void handleDeleteSubscriber()}>
+                Delete
+              </Button>
+            ) : null}
           </div>
         </div>
       </Card>
+
+      {(() => {
+        const dueMinor = bigIntOrZero(p.billing.openDueMinor);
+        const nextExpiry = p.services
+          .filter((s) => s.currentPeriodEnd && s.status !== 'TERMINATED')
+          .map((s) => s.currentPeriodEnd!)
+          .sort()[0];
+        return (
+          <div className="isp-grid" style={{ marginTop: 14 }}>
+            <Card>
+              <div className="isp-detail-label">Account Status</div>
+              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4 }}>{subStatusLabel(p.header.status)}</div>
+              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>{subTypeLabel(p.header.type)}</div>
+            </Card>
+            <Card>
+              <div className="isp-detail-label">Amount Due</div>
+              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4, color: dueMinor > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
+                {formatMinor(dueMinor, tenantCurrency)}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>{dueMinor > 0n ? 'Open unpaid balance' : 'All caught up'}</div>
+            </Card>
+            <Card>
+              <div className="isp-detail-label">Services</div>
+              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4 }}>{p.header.serviceSummary.active} active</div>
+              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>
+                {p.header.serviceSummary.total} total{p.header.serviceSummary.pending > 0 ? ` · ${p.header.serviceSummary.pending} waiting` : ''}
+              </div>
+            </Card>
+            <Card>
+              <div className="isp-detail-label">Next Expiry</div>
+              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4 }}>
+                {nextExpiry ? new Date(nextExpiry).toLocaleDateString() : '—'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>{nextExpiry ? 'Earliest active plan' : 'No active expiry date'}</div>
+            </Card>
+            <Card>
+              <div className="isp-detail-label">Partner</div>
+              <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
+                {p.header.partner ? (
+                  <Link href={`/partners/${p.header.partner.id}`} style={{ color: 'var(--isp-primary)' }}>
+                    {p.header.partner.name}
+                  </Link>
+                ) : (
+                  'Direct Company'
+                )}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>
+                {p.header.partner ? p.header.partner.tier.replace(/_/g, ' ') : 'Managed directly'}
+              </div>
+            </Card>
+          </div>
+        );
+      })()}
 
       <div style={{ marginTop: 14 }}>
         <Tabs
@@ -579,7 +726,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           <Card>
             <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Contact & Identity</h3>
             <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
-              <div><strong>Type:</strong> {p.header.type}</div>
+              <div><strong>Type:</strong> {subTypeLabel(p.header.type)}</div>
               <div><strong>Legal Name:</strong> {ov.legalName || '—'}</div>
               <div><strong>Company:</strong> {ov.companyName || '—'}</div>
               <div><strong>Primary Phone:</strong> {p.header.phone}</div>
@@ -602,10 +749,10 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           <Card>
             <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Commercial & Billing Terms</h3>
             <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
-              <div><strong>Billing Type:</strong> <Badge tone="info">{ov.billingType ?? 'PREPAID'}</Badge></div>
+              <div><strong>Billing Type:</strong> <Badge tone="info">{ov.billingType === 'POSTPAID' ? 'Pay Later (Postpaid)' : 'Pay First (Prepaid)'}</Badge></div>
               <div><strong>Tax Exempt:</strong> {ov.taxExempt ? <Badge tone="warning">Yes</Badge> : 'No'}</div>
-              <div><strong>Credit Terms:</strong> {ov.creditTermsDays ?? 0} day(s)</div>
-              <div><strong>Deposit (minor):</strong> {ov.depositMinor ?? '0'}</div>
+              <div><strong>Payment Terms:</strong> {ov.creditTermsDays ?? 0} day(s)</div>
+              <div><strong>Security Deposit:</strong> {formatMinor(ov.depositMinor ?? '0', tenantCurrency)}</div>
               <div><strong>Source:</strong> {ov.acquisitionSource || '—'}</div>
               <div>
                 <strong>Tags:</strong>{' '}
@@ -632,11 +779,12 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                 onClick={() => {
                   setTrustPartnerId(p.header.partnerRef ?? '');
                   setTrustPkgId(p.services[0]?.packageId ?? '');
-                  setTrustRetailMinor(p.services[0]?.agreedMonthlyMinor ?? '');
+                  const raw = p.services[0]?.agreedMonthlyMinor;
+                  setTrustRetailMinor(raw && raw !== '0' ? formatMinor(raw).replace(/,/g, '') : '');
                   setTrustOpen(true);
                 }}
               >
-                Trust Activate (Partner Wallet)
+                Activate from Partner Wallet
               </Button>
             ) : null}
           </div>
@@ -653,14 +801,14 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                         <strong style={{ fontSize: 15 }}>{s.username}</strong>
                         <Badge tone="info">{s.connectionType}</Badge>
                         <Badge tone={s.status === 'ACTIVE' ? 'success' : s.status === 'SUSPENDED' ? 'warning' : s.status === 'TERMINATED' ? 'danger' : 'neutral'}>
-                          {s.status}
+                          {svcStatusLabel(s.status)}
                         </Badge>
                         {s.autoRenew ? <Badge tone="success">Auto-Renew</Badge> : null}
                       </div>
                       <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                        <span>Monthly: <strong>{s.currency} {s.agreedMonthlyMinor}</strong></span>
-                        <span>Expires: <strong>{s.currentPeriodEnd ? s.currentPeriodEnd.slice(0, 10) : 'Not active yet'}</strong></span>
-                        <span>Provisioning: <strong>{s.provisionStatus}</strong></span>
+                        <span>Monthly: <strong>{formatMinor(s.agreedMonthlyMinor, s.currency)}</strong></span>
+                        <span>Expires: <strong>{s.currentPeriodEnd ? new Date(s.currentPeriodEnd).toLocaleDateString() : 'Not started yet'}</strong></span>
+                        <span>Connection: <strong>{provisionLabel(s.provisionStatus)}</strong></span>
                       </div>
                     </div>
                   </div>
@@ -739,8 +887,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
 
                   {s.status === 'PENDING_PROVISIONING' ? (
                     <div className="isp-info-box" style={{ marginTop: 10, marginBottom: 0 }}>
-                      Waiting for provisioning. Click <strong>Mark Provisioned</strong> to mark this service ACTIVE and
-                      enable Renew / Suspend / Reconnect.
+                      This connection is waiting to be turned on. Once ready, click <strong>Mark Connected</strong> to make it Active.
                     </div>
                   ) : null}
 
@@ -756,7 +903,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                             { key: 'period', header: 'Period', render: (r) => r.periodKey },
                             { key: 'dates', header: 'Dates', render: (r) => `${r.periodStart.slice(0, 10)} → ${r.periodEnd.slice(0, 10)}` },
                             { key: 'days', header: 'Days', render: (r) => r.days },
-                            { key: 'amt', header: 'Amount (minor)', render: (r) => `${r.currency} ${r.amountMinor}` },
+                            { key: 'amt', header: 'Amount', render: (r) => formatMinor(r.amountMinor, r.currency) },
                           ]}
                         />
                       </div>
@@ -774,7 +921,10 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
           <Card>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
               <div>
-                <strong>Open Due (minor units):</strong> {p.billing.openDueMinor ?? '0'}
+                <strong>Amount Due:</strong>{' '}
+                <span style={{ fontWeight: 700, color: bigIntOrZero(p.billing.openDueMinor) > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
+                  {formatMinor(p.billing.openDueMinor ?? '0', tenantCurrency)}
+                </span>
               </div>
               {perms.has('billing.payment.create') ? (
                 <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
@@ -784,27 +934,27 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
             </div>
           </Card>
           {(!p.billing.invoices?.length && !p.billing.payments?.length) ? (
-            <EmptyState message={p.billing.message} />
+            <EmptyState message="No bills or payments recorded yet." />
           ) : (
             <>
               <Table
                 rows={p.billing.invoices ?? []}
-                emptyText="No invoices yet."
+                emptyText="No bills yet."
                 columns={[
-                  { key: 'num', header: 'Invoice', render: (i) => <strong>{i.invoiceNumber}</strong> },
-                  { key: 'status', header: 'Status', render: (i) => <Badge tone="info">{i.status}</Badge> },
-                  { key: 'total', header: 'Total (minor)', render: (i) => `${i.currency} ${i.totalAmountMinor}` },
-                  { key: 'due', header: 'Due', render: (i) => i.dueDate },
+                  { key: 'num', header: 'Bill #', render: (i) => <strong>{i.invoiceNumber}</strong> },
+                  { key: 'status', header: 'Status', render: (i) => <Badge tone={i.status === 'PAID' ? 'success' : i.status === 'VOID' ? 'neutral' : 'warning'}>{invStatusLabel(i.status)}</Badge> },
+                  { key: 'total', header: 'Total', render: (i) => formatMinor(i.totalAmountMinor, i.currency) },
+                  { key: 'due', header: 'Due Date', render: (i) => new Date(i.dueDate).toLocaleDateString() },
                 ]}
               />
               <Table
                 rows={p.billing.payments ?? []}
                 emptyText="No payments yet."
                 columns={[
-                  { key: 'rcp', header: 'Receipt', render: (pm) => <strong>{pm.receiptNumber}</strong> },
-                  { key: 'method', header: 'Method', render: (pm) => pm.method },
-                  { key: 'amt', header: 'Amount (minor)', render: (pm) => `${pm.currency} ${pm.amountMinor}` },
-                  { key: 'date', header: 'Date', render: (pm) => pm.paymentDate },
+                  { key: 'rcp', header: 'Receipt #', render: (pm) => <strong>{pm.receiptNumber}</strong> },
+                  { key: 'method', header: 'Method', render: (pm) => payMethodLabel(pm.method) },
+                  { key: 'amt', header: 'Amount', render: (pm) => formatMinor(pm.amountMinor, pm.currency) },
+                  { key: 'date', header: 'Date', render: (pm) => new Date(pm.paymentDate).toLocaleDateString() },
                 ]}
               />
             </>
@@ -937,7 +1087,14 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                 { value: 'FTTH', label: 'FTTH' },
               ]}
             />
-            <Input label="Agreed Monthly Price (optional, minor)" type="number" value={svcAgreedMinor} onChange={(e) => setSvcAgreedMinor(e.target.value)} />
+            <Input
+              label={`Monthly Price (${tenantCurrency}, optional)`}
+              type="text"
+              inputMode="decimal"
+              placeholder="Leave blank for package default"
+              value={svcAgreedMinor}
+              onChange={(e) => setSvcAgreedMinor(e.target.value)}
+            />
           </div>
           <div style={{ display: 'flex', gap: 16, fontSize: 13, marginBottom: 12 }}>
             <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -956,42 +1113,99 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         </form>
       </Modal>
 
-      {/* Activate / Prorate Modal */}
-      <Modal open={Boolean(activateTargetId)} title="Activate Service & Proration Preview" onClose={() => setActivateTargetId(null)}>
+      {/* Activate Service Modal — smooth auto-preview */}
+      <Modal open={Boolean(activateTargetId)} title="Activate Service" onClose={() => setActivateTargetId(null)}>
         <form onSubmit={(e) => void handleConfirmActivate(e)}>
-          <p style={{ marginTop: 0, fontSize: 12, color: 'var(--isp-muted)' }}>
-            Preview fixed-30 proration (<code>monthly × days ÷ 30</code>) before confirming activation.
-          </p>
+          <div className="isp-field">
+            <span className="isp-label">How long?</span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {[
+                { days: '7', label: '7d' },
+                { days: '15', label: '15d' },
+                { days: '30', label: '1 Mo (30d)' },
+                { days: '90', label: '3 Mo (90d)' },
+                { days: '180', label: '6 Mo (180d)' },
+                { days: '365', label: '1 Yr (365d)' },
+              ].map((pr) => (
+                <Button
+                  key={pr.days}
+                  type="button"
+                  size="sm"
+                  variant={activateDays === pr.days ? 'primary' : 'secondary'}
+                  onClick={() => setActivateDays(pr.days)}
+                >
+                  {pr.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <Input
+            label="Days (1–365)"
+            type="number"
+            min={1}
+            max={365}
+            required
+            value={activateDays}
+            onChange={(e) => setActivateDays(e.target.value)}
+          />
+
           <Select
-            label="Invoice Behavior (§10.4)"
+            label="Billing option"
             value={activateInvoiceBehavior}
             onChange={(e) => setActivateInvoiceBehavior(e.target.value as typeof activateInvoiceBehavior)}
             options={[
-              { value: 'DRAFT_INVOICE_PHASE_3', label: 'Create draft invoice & queue provisioning' },
-              { value: 'PAID_REQUIRED_PHASE_3', label: 'Issue invoice & hold provisioning until paid' },
-              { value: 'NONE_PHASE_2', label: 'No invoice (CRM queue only)' },
+              { value: 'DRAFT_INVOICE_PHASE_3', label: 'Create draft bill & start service' },
+              { value: 'PAID_REQUIRED_PHASE_3', label: 'Send bill & wait until paid' },
+              { value: 'NONE_PHASE_2', label: 'Start service without a bill' },
             ]}
           />
-          <div style={{ display: 'flex', gap: 8, alignItems: 'end', marginBottom: 10 }}>
-            <Input label="Activation Days (1–365)" type="number" min={1} max={365} required value={activateDays} onChange={(e) => setActivateDays(e.target.value)} />
-            <Button type="button" size="sm" variant="secondary" onClick={() => void handleProrationPreview()}>
-              Preview Cost
-            </Button>
-          </div>
-          {prorationPreview ? (
-            <Card>
-              <div style={{ fontSize: 13, display: 'grid', gap: 4 }}>
-                <div>Period: <strong>{prorationPreview.periodStart.slice(0, 10)}</strong> → <strong>{prorationPreview.periodEnd.slice(0, 10)}</strong></div>
-                <div>Price Layer: <Badge tone="info">{prorationPreview.priceLayer ?? 'SERVICE_STANDARD'}</Badge></div>
-                <div>Exact Retail (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedProratedMinor}</strong></div>
-                <div>Suggested Customer (minor): <strong>{prorationPreview.currency} {prorationPreview.suggestedCustomerMinor ?? prorationPreview.estimatedProratedMinor}</strong> {prorationPreview.floorApplied ? <Badge tone="warning">Floor applied</Badge> : null}</div>
-                <div>Estimated Wholesale Cost (minor): <strong>{prorationPreview.currency} {prorationPreview.estimatedWholesaleMinor ?? '0'}</strong></div>
+
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 8,
+              background: 'var(--isp-bg-subtle, rgba(0,0,0,0.03))',
+              marginBottom: 12,
+              fontSize: 13,
+            }}
+          >
+            {previewLoading ? (
+              <span style={{ color: 'var(--isp-text-muted)' }}>Calculating price…</span>
+            ) : prorationPreview ? (
+              <div style={{ display: 'grid', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--isp-text-muted)' }}>Active dates</span>
+                  <strong>
+                    {prorationPreview.periodStart.slice(0, 10)} → {prorationPreview.periodEnd.slice(0, 10)}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--isp-text-muted)' }}>Customer price</span>
+                  <strong style={{ color: 'var(--isp-success)' }}>
+                    {formatMinor(
+                      prorationPreview.suggestedCustomerMinor ?? prorationPreview.estimatedProratedMinor,
+                      prorationPreview.currency,
+                    )}
+                  </strong>
+                </div>
+                {prorationPreview.estimatedWholesaleMinor && prorationPreview.estimatedWholesaleMinor !== '0' ? (
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--isp-text-muted)' }}>Partner cost</span>
+                    <strong>{formatMinor(prorationPreview.estimatedWholesaleMinor, prorationPreview.currency)}</strong>
+                  </div>
+                ) : null}
               </div>
-            </Card>
-          ) : null}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-            <Button type="button" variant="secondary" onClick={() => setActivateTargetId(null)}>Cancel</Button>
-            <Button type="submit">Confirm Activation</Button>
+            ) : (
+              <span style={{ color: 'var(--isp-text-muted)' }}>Enter days above to see the price.</span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="ghost" onClick={() => setActivateTargetId(null)}>Cancel</Button>
+            <Button type="submit" disabled={activateBusy}>
+              {activateBusy ? 'Activating…' : 'Activate Now'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1033,9 +1247,10 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               ]}
             />
             <Input
-              label={`Monthly Price (${editSvcTarget?.currency ?? tenantCurrency} minor)`}
-              type="number"
-              min={0}
+              label={`Monthly Price (${editSvcTarget?.currency ?? tenantCurrency})`}
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 15.00"
               value={editSvcAgreedMinor}
               onChange={(e) => setEditSvcAgreedMinor(e.target.value)}
             />
@@ -1093,7 +1308,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
                   <div className="isp-detail-item">
                     <span className="isp-detail-label">Monthly Rate</span>
                     <span className="isp-detail-value">
-                      {renewTarget.currency} {renewTarget.agreedMonthlyMinor}
+                      {formatMinor(renewTarget.agreedMonthlyMinor, renewTarget.currency)}
                     </span>
                   </div>
                 </div>
@@ -1160,7 +1375,7 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               <div className="isp-info-box">
                 <strong>Renewal Preview:</strong> {startDateObj.toISOString().slice(0, 10)} →{' '}
                 <strong>{endDateObj.toISOString().slice(0, 10)}</strong> ({parsedDays} day{parsedDays === 1 ? '' : 's'}) ·
-                Est. Charge: <strong>{renewTarget.currency} {estMinor}</strong>
+                Estimated Price: <strong>{formatMinor(String(estMinor), renewTarget.currency)}</strong>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -1172,17 +1387,17 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
         })() : null}
       </Modal>
 
-      {/* Trust Activate Modal */}
-      <Modal open={trustOpen} title="Trust Activation (Partner Wallet)" onClose={() => setTrustOpen(false)}>
+      {/* Activate from Partner Wallet Modal */}
+      <Modal open={trustOpen} title="Activate from Partner Wallet" onClose={() => setTrustOpen(false)}>
         <form onSubmit={(e) => void handleTrustActivate(e)}>
           <Select
-            label="Partner (wallet debited wholesale)"
+            label="Partner (wallet pays cost price)"
             required
             value={trustPartnerId}
             onChange={(e) => setTrustPartnerId(e.target.value)}
             options={[
               { value: '', label: 'Select partner…' },
-              ...(partnersQuery.data ?? []).map((pt) => ({ value: pt.id, label: `${pt.name} (${pt.tier})` })),
+              ...(partnersQuery.data ?? []).map((pt) => ({ value: pt.id, label: `${pt.name} (${pt.tier.replace(/_/g, ' ')})` })),
             ]}
           />
           <Select
@@ -1195,10 +1410,17 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
             ]}
           />
-          <Input label="Retail Price (optional, minor units)" type="number" value={trustRetailMinor} onChange={(e) => setTrustRetailMinor(e.target.value)} />
+          <Input
+            label={`Selling Price (${tenantCurrency}, optional)`}
+            type="text"
+            inputMode="decimal"
+            placeholder="e.g. 15.00"
+            value={trustRetailMinor}
+            onChange={(e) => setTrustRetailMinor(e.target.value)}
+          />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button type="button" variant="secondary" onClick={() => setTrustOpen(false)}>Cancel</Button>
-            <Button type="submit">Trust Activate</Button>
+            <Button type="button" variant="ghost" onClick={() => setTrustOpen(false)}>Cancel</Button>
+            <Button type="submit">Activate Now</Button>
           </div>
         </form>
       </Modal>
@@ -1220,7 +1442,15 @@ function ProfileContent({ id, perms }: { id: string; perms: Set<string> }) {
               Currency: <Badge tone="info">{tenantCurrency}</Badge>
             </div>
           </div>
-          <Input label="Amount (minor units)" type="number" required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
+          <Input
+            label={`Amount (${tenantCurrency}) *`}
+            type="text"
+            inputMode="decimal"
+            placeholder="e.g. 100 or 50.25"
+            required
+            value={payAmount}
+            onChange={(e) => setPayAmount(e.target.value)}
+          />
           <Select
             label="Allocation Strategy"
             value={payStrategy}
