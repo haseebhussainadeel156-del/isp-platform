@@ -1987,8 +1987,9 @@ export class SubscribersService {
   }
 
   /**
-   * Permanently deletes a customer ONLY if they have no active/non-draft services,
-   * no invoices, no payments, no renewal notices, and no accounting history.
+   * Permanently deletes a customer ONLY if they have no financial history
+   * (no invoices, no payments, no renewal notices, and no accounting entries).
+   * Any assigned services, notes, and documents are removed together cleanly.
    * Otherwise returns a plain-language conflict asking the user to close the account instead.
    */
   async remove(auth: AuthContext, id: string) {
@@ -2003,10 +2004,7 @@ export class SubscribersService {
       });
       if (!sub) throw Errors.notFound('SUBSCRIBER_NOT_FOUND', 'Customer not found.');
 
-      const [activeServices, invoiceCount, paymentCount, journalCount, noticeCount] = await Promise.all([
-        tx.subscriberService.count({
-          where: { tenantId: auth.tenantId!, subscriberId: id, status: { notIn: ['DRAFT', 'TERMINATED'] } },
-        }),
+      const [invoiceCount, paymentCount, journalCount, noticeCount] = await Promise.all([
         tx.invoice.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
         tx.payment.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
         tx.journalLine.count({ where: { tenantId: auth.tenantId!, subscriberId: id } }),
@@ -2014,7 +2012,6 @@ export class SubscribersService {
       ]);
 
       const reasons: string[] = [];
-      if (activeServices > 0) reasons.push(`${activeServices} service(s)`);
       if (invoiceCount > 0) reasons.push(`${invoiceCount} invoice(s)`);
       if (paymentCount > 0) reasons.push(`${paymentCount} payment(s)`);
       if (noticeCount > 0) reasons.push(`${noticeCount} renewal notice(s)`);
