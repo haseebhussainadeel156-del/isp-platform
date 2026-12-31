@@ -10,6 +10,7 @@ import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface PartnerWalletRow {
   id: string;
+  parentPartnerId: string | null;
   tier: 'FRANCHISE' | 'DEALER' | 'SUB_DEALER';
   code: string;
   name: string;
@@ -43,6 +44,19 @@ interface WalletStatementPayload {
   }>;
 }
 
+interface WalletTransactionRow {
+  id: string;
+  partnerId: string | null;
+  partnerName: string;
+  partnerCode: string;
+  partnerTier: string;
+  lineType: string;
+  amountMinor: string;
+  currency: string;
+  description: string | null;
+  createdAt: string;
+}
+
 function tierLabel(tier: string) {
   if (tier === 'FRANCHISE') return 'Franchise';
   if (tier === 'DEALER') return 'Dealer';
@@ -50,14 +64,17 @@ function tierLabel(tier: string) {
   return tier;
 }
 
-function sumMinor(rows: PartnerWalletRow[], key: 'availableBalanceMinor' | 'pendingBalanceMinor' | 'heldBalanceMinor' | 'iouBalanceMinor'): string {
+function sumMinor(
+  rows: PartnerWalletRow[],
+  key: 'availableBalanceMinor' | 'pendingBalanceMinor' | 'heldBalanceMinor' | 'iouBalanceMinor',
+): string {
   let total = 0n;
   for (const r of rows) {
     if (!r.wallet) continue;
     try {
       total += BigInt(r.wallet[key] ?? '0');
     } catch {
-      // ignore invalid
+      // ignore
     }
   }
   return total.toString();
@@ -76,8 +93,11 @@ function WalletsContent({
   const toast = useToast();
   const { currency: tenantCurrency } = useTenantCurrency();
 
+  const [mainTab, setMainTab] = React.useState<'wallets' | 'transactions'>('wallets');
   const [tierFilter, setTierFilter] = React.useState<'ALL' | 'FRANCHISE' | 'DEALER' | 'SUB_DEALER'>('ALL');
+  const [balanceFilter, setBalanceFilter] = React.useState<'ALL' | 'NON_ZERO' | 'ZERO' | 'HAS_IOU'>('ALL');
   const [search, setSearch] = React.useState('');
+  const [txTypeFilter, setTxTypeFilter] = React.useState('ALL');
 
   const [actionPartner, setActionPartner] = React.useState<PartnerWalletRow | null>(null);
   const [actionType, setActionType] = React.useState<'deposit' | 'admin-credit' | 'transfer' | 'withdraw' | null>(null);
@@ -94,6 +114,18 @@ function WalletsContent({
     queryFn: async () => (await api.get<{ data: PartnerWalletRow[] }>('/partners')).data,
   });
 
+  const txQuery = useQuery({
+    queryKey: ['wallets', 'transactions', txTypeFilter],
+    enabled: mainTab === 'transactions',
+    queryFn: async () =>
+      (
+        await api.get<{ data: WalletTransactionRow[] }>('/wallets/transactions', {
+          ...(txTypeFilter !== 'ALL' ? { lineType: txTypeFilter } : {}),
+          limit: 100,
+        })
+      ).data,
+  });
+
   const statementQuery = useQuery({
     queryKey: ['partners', 'wallet', statementPartner?.id],
     enabled: Boolean(statementPartner),
@@ -102,14 +134,26 @@ function WalletsContent({
   });
 
   const allPartners = partnersQuery.data ?? [];
+  const byId = new Map(allPartners.map((p) => [p.id, p]));
+  const franchises = allPartners.filter((p) => p.tier === 'FRANCHISE');
+  const dealers = allPartners.filter((p) => p.tier === 'DEALER');
+  const subDealers = allPartners.filter((p) => p.tier === 'SUB_DEALER');
+
   const filtered = allPartners.filter((p) => {
     if (tierFilter !== 'ALL' && p.tier !== tierFilter) return false;
+    if (balanceFilter === 'NON_ZERO' && (!p.wallet || p.wallet.availableBalanceMinor === '0')) return false;
+    if (balanceFilter === 'ZERO' && p.wallet && p.wallet.availableBalanceMinor !== '0') return false;
+    if (balanceFilter === 'HAS_IOU' && (!p.wallet || p.wallet.iouBalanceMinor === '0')) return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       return p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q);
     }
     return true;
   });
+
+  const directChildren = actionPartner
+    ? allPartners.filter((x) => x.parentPartnerId === actionPartner.id)
+    : [];
 
   function openAction(partner: PartnerWalletRow, type: 'deposit' | 'admin-credit' | 'transfer' | 'withdraw') {
     setActionPartner(partner);
@@ -136,6 +180,7 @@ function WalletsContent({
       setActionPartner(null);
       setActionType(null);
       await qc.invalidateQueries({ queryKey: ['partners'] });
+      await qc.invalidateQueries({ queryKey: ['wallets', 'transactions'] });
       toast.push('Wallet transaction posted.', 'success');
     } catch (err) {
       toast.push(err instanceof Error ? err.message : 'Wallet transaction failed', 'error');
@@ -146,155 +191,282 @@ function WalletsContent({
 
   const actionTitle =
     actionType === 'deposit'
-      ? 'Deposit Funds'
+      ? 'Deposit Funds (ISP → Franchise)'
       : actionType === 'admin-credit'
-        ? 'Admin Credit (Promo / Loan)'
+        ? 'Admin Credit (Loan / Promo → Franchise)'
         : actionType === 'transfer'
-          ? 'Transfer to Another Partner'
-          : 'Withdraw Funds';
+          ? 'Transfer Downward (Parent → Direct Child)'
+          : actionPartner?.tier === 'FRANCHISE'
+            ? 'Withdraw Payout (Franchise → ISP)'
+            : 'Withdraw Upward (Return to Parent Wallet)';
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 14,
+          flexWrap: 'wrap',
+          gap: 10,
+        }}
+      >
         <div>
           <h1 style={{ margin: 0, fontSize: 22 }}>Partner Wallets</h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--isp-muted)' }}>
-            Manage deposits, credits, transfers, withdrawals, and statements for all Franchises, Dealers, and Sub-Dealers.
+            Strict Cascade wallet ledger with full double-entry tracking.
           </p>
         </div>
-        <Link href="/partners">
-          <Button type="button" size="sm" variant="secondary">
-            Manage Partners
-          </Button>
-        </Link>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <Link href="/partners/franchises"><Button type="button" size="sm" variant="secondary">Franchises</Button></Link>
+          <Link href="/partners/dealers"><Button type="button" size="sm" variant="secondary">Dealers</Button></Link>
+          <Link href="/partners/sub-dealers"><Button type="button" size="sm" variant="secondary">Sub-Dealers</Button></Link>
+        </div>
+      </div>
+
+      {/* Visual Strict Cascade Flow Banner */}
+      <div className="isp-info-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <div>
+          <strong>Money Flow (Strict Cascade):</strong> ISP Cash/Loan/Promo →{' '}
+          <strong>Franchise</strong> ({tenantCurrency} {sumMinor(franchises, 'availableBalanceMinor')}) ⇄{' '}
+          <strong>Dealer</strong> ({tenantCurrency} {sumMinor(dealers, 'availableBalanceMinor')}) ⇄{' '}
+          <strong>Sub-Dealer</strong> ({tenantCurrency} {sumMinor(subDealers, 'availableBalanceMinor')})
+        </div>
+        <span style={{ fontSize: 11 }}>
+          Transfers go downward (parent → child). Withdrawals go upward (child → parent, or Franchise → ISP).
+        </span>
       </div>
 
       <div className="isp-grid" style={{ marginBottom: 16 }}>
         <Card>
-          <div className="isp-detail-label">Total Available</div>
+          <div className="isp-detail-label">Franchises Available</div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-            {tenantCurrency} {sumMinor(allPartners, 'availableBalanceMinor')}
+            {tenantCurrency} {sumMinor(franchises, 'availableBalanceMinor')}
           </div>
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{franchises.length} franchise(s)</div>
         </Card>
         <Card>
-          <div className="isp-detail-label">Pending (2h margin rule)</div>
+          <div className="isp-detail-label">Dealers Available</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+            {tenantCurrency} {sumMinor(dealers, 'availableBalanceMinor')}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{dealers.length} dealer(s)</div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">Sub-Dealers Available</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+            {tenantCurrency} {sumMinor(subDealers, 'availableBalanceMinor')}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{subDealers.length} sub-dealer(s)</div>
+        </Card>
+        <Card>
+          <div className="isp-detail-label">Pending (2h margin)</div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
             {tenantCurrency} {sumMinor(allPartners, 'pendingBalanceMinor')}
           </div>
         </Card>
         <Card>
-          <div className="isp-detail-label">Held</div>
+          <div className="isp-detail-label">Held Balance</div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
             {tenantCurrency} {sumMinor(allPartners, 'heldBalanceMinor')}
           </div>
         </Card>
         <Card>
           <div className="isp-detail-label">Total IOU</div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: sumMinor(allPartners, 'iouBalanceMinor') !== '0' ? 'var(--isp-danger)' : undefined }}>
             {tenantCurrency} {sumMinor(allPartners, 'iouBalanceMinor')}
           </div>
         </Card>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
-        <Tabs
-          activeId={tierFilter}
-          onChange={(id) => setTierFilter(id as typeof tierFilter)}
-          items={[
-            { id: 'ALL', label: `All (${allPartners.length})` },
-            { id: 'FRANCHISE', label: 'Franchises' },
-            { id: 'DEALER', label: 'Dealers' },
-            { id: 'SUB_DEALER', label: 'Sub-Dealers' },
-          ]}
-        />
-        <div style={{ minWidth: 240 }}>
-          <Input
-            label="Search partner"
-            placeholder="Name or code…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-      </div>
+      <Tabs
+        activeId={mainTab}
+        onChange={(id) => setMainTab(id as typeof mainTab)}
+        items={[
+          { id: 'wallets', label: `Wallets (${allPartners.length})` },
+          { id: 'transactions', label: 'Recent Transactions' },
+        ]}
+      />
 
-      {partnersQuery.isError ? (
-        <ErrorState message="Could not load partner wallets." onRetry={() => void partnersQuery.refetch()} />
+      {mainTab === 'wallets' ? (
+        <>
+          <Card>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
+              <Input
+                label="Search Partner"
+                placeholder="Name or code…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <Select
+                label="Tier"
+                value={tierFilter}
+                onChange={(e) => setTierFilter(e.target.value as typeof tierFilter)}
+                options={[
+                  { value: 'ALL', label: 'All Tiers' },
+                  { value: 'FRANCHISE', label: 'Franchises' },
+                  { value: 'DEALER', label: 'Dealers' },
+                  { value: 'SUB_DEALER', label: 'Sub-Dealers' },
+                ]}
+              />
+              <Select
+                label="Balance Filter"
+                value={balanceFilter}
+                onChange={(e) => setBalanceFilter(e.target.value as typeof balanceFilter)}
+                options={[
+                  { value: 'ALL', label: 'All Wallets' },
+                  { value: 'NON_ZERO', label: 'Has Balance (> 0)' },
+                  { value: 'ZERO', label: 'Zero Balance' },
+                  { value: 'HAS_IOU', label: 'Has IOU' },
+                ]}
+              />
+            </div>
+          </Card>
+
+          <div style={{ marginTop: 14 }}>
+            {partnersQuery.isError ? (
+              <ErrorState message="Could not load partner wallets." onRetry={() => void partnersQuery.refetch()} />
+            ) : (
+              <Table
+                loading={partnersQuery.isLoading}
+                rows={filtered}
+                emptyText="No partner wallets match your filters."
+                columns={[
+                  {
+                    key: 'name',
+                    header: 'Partner',
+                    render: (p) => {
+                      const parent = p.parentPartnerId ? byId.get(p.parentPartnerId) : null;
+                      return (
+                        <div>
+                          <Link href={`/partners/${p.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                            {p.name}
+                          </Link>
+                          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
+                            {p.code}
+                            {parent ? ` · Parent: ${parent.name}` : ' · Under ISP'}
+                          </div>
+                        </div>
+                      );
+                    },
+                  },
+                  {
+                    key: 'tier',
+                    header: 'Tier',
+                    render: (p) => (
+                      <Badge tone={p.tier === 'FRANCHISE' ? 'info' : p.tier === 'DEALER' ? 'warning' : 'neutral'}>
+                        {tierLabel(p.tier)}
+                      </Badge>
+                    ),
+                  },
+                  {
+                    key: 'avail',
+                    header: 'Available',
+                    render: (p) =>
+                      p.wallet ? (
+                        <strong>
+                          {p.wallet.currency} {p.wallet.availableBalanceMinor}
+                        </strong>
+                      ) : (
+                        '—'
+                      ),
+                  },
+                  { key: 'pending', header: 'Pending (2h)', render: (p) => p.wallet?.pendingBalanceMinor ?? '0' },
+                  { key: 'held', header: 'Held', render: (p) => p.wallet?.heldBalanceMinor ?? '0' },
+                  { key: 'iou', header: 'IOU', render: (p) => p.wallet?.iouBalanceMinor ?? '0' },
+                  {
+                    key: 'actions',
+                    header: 'Actions (Strict Cascade)',
+                    render: (p) => (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {p.tier === 'FRANCHISE' && canTopup ? (
+                          <Button type="button" size="sm" onClick={() => openAction(p, 'deposit')}>
+                            Deposit
+                          </Button>
+                        ) : null}
+                        {p.tier === 'FRANCHISE' && canAdjust ? (
+                          <Button type="button" size="sm" variant="secondary" onClick={() => openAction(p, 'admin-credit')}>
+                            Credit
+                          </Button>
+                        ) : null}
+                        {p.tier !== 'SUB_DEALER' && canAdjust ? (
+                          <Button type="button" size="sm" variant="secondary" onClick={() => openAction(p, 'transfer')}>
+                            {p.tier === 'FRANCHISE' ? 'To Dealer' : 'To Sub-Dealer'}
+                          </Button>
+                        ) : null}
+                        {canWithdraw ? (
+                          <Button type="button" size="sm" variant="ghost" onClick={() => openAction(p, 'withdraw')}>
+                            {p.tier === 'FRANCHISE' ? 'Payout' : 'Return Up'}
+                          </Button>
+                        ) : null}
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setStatementPartner(p)}>
+                          Statement
+                        </Button>
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            )}
+          </div>
+        </>
       ) : (
-        <Table
-          loading={partnersQuery.isLoading}
-          rows={filtered}
-          emptyText="No partner wallets found."
-          columns={[
-            {
-              key: 'name',
-              header: 'Partner',
-              render: (p) => (
-                <div>
-                  <Link href={`/partners/${p.id}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
-                    {p.name}
-                  </Link>
-                  <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{p.code}</div>
-                </div>
-              ),
-            },
-            {
-              key: 'tier',
-              header: 'Tier',
-              render: (p) => <Badge tone={p.tier === 'FRANCHISE' ? 'info' : p.tier === 'DEALER' ? 'warning' : 'neutral'}>{tierLabel(p.tier)}</Badge>,
-            },
-            {
-              key: 'avail',
-              header: 'Available',
-              render: (p) => (p.wallet ? <strong>{p.wallet.currency} {p.wallet.availableBalanceMinor}</strong> : '—'),
-            },
-            {
-              key: 'pending',
-              header: 'Pending (2h)',
-              render: (p) => (p.wallet ? `${p.wallet.pendingBalanceMinor}` : '—'),
-            },
-            {
-              key: 'held',
-              header: 'Held',
-              render: (p) => (p.wallet ? `${p.wallet.heldBalanceMinor}` : '—'),
-            },
-            {
-              key: 'iou',
-              header: 'IOU',
-              render: (p) => (p.wallet ? `${p.wallet.iouBalanceMinor}` : '—'),
-            },
-            {
-              key: 'actions',
-              header: 'Actions',
-              render: (p) => (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {canTopup ? (
-                    <Button type="button" size="sm" onClick={() => openAction(p, 'deposit')}>
-                      Deposit
-                    </Button>
-                  ) : null}
-                  {canAdjust ? (
-                    <>
-                      <Button type="button" size="sm" variant="secondary" onClick={() => openAction(p, 'admin-credit')}>
-                        Credit
-                      </Button>
-                      <Button type="button" size="sm" variant="secondary" onClick={() => openAction(p, 'transfer')}>
-                        Transfer
-                      </Button>
-                    </>
-                  ) : null}
-                  {canWithdraw ? (
-                    <Button type="button" size="sm" variant="secondary" onClick={() => openAction(p, 'withdraw')}>
-                      Withdraw
-                    </Button>
-                  ) : null}
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setStatementPartner(p)}>
-                    Statement
-                  </Button>
-                </div>
-              ),
-            },
-          ]}
-        />
+        <div style={{ display: 'grid', gap: 12 }}>
+          <div style={{ maxWidth: 260 }}>
+            <Select
+              label="Filter by Transaction Type"
+              value={txTypeFilter}
+              onChange={(e) => setTxTypeFilter(e.target.value)}
+              options={[
+                { value: 'ALL', label: 'All Types' },
+                { value: 'DEPOSIT', label: 'Deposits' },
+                { value: 'TRANSFER', label: 'Transfers / Upward Returns' },
+                { value: 'ADJUSTMENT', label: 'Credits & Payouts' },
+                { value: 'ACTIVATION_DEBIT', label: 'Activation Debits' },
+                { value: 'MARGIN_PENDING', label: 'Margin Pending (2h)' },
+                { value: 'MARGIN_RELEASE', label: 'Margin Released' },
+                { value: 'REVERSAL', label: 'Reversals' },
+                { value: 'IOU_REPAYMENT', label: 'IOU Repayments' },
+              ]}
+            />
+          </div>
+          {txQuery.isError ? (
+            <ErrorState message="Could not load wallet transactions." onRetry={() => void txQuery.refetch()} />
+          ) : (
+            <Table
+              loading={txQuery.isLoading}
+              rows={txQuery.data ?? []}
+              emptyText="No wallet transactions recorded yet. Deposit funds into a Franchise wallet to get started."
+              columns={[
+                { key: 'time', header: 'Date', render: (r) => new Date(r.createdAt).toLocaleString() },
+                {
+                  key: 'partner',
+                  header: 'Partner',
+                  render: (r) =>
+                    r.partnerId ? (
+                      <Link href={`/partners/${r.partnerId}`} style={{ fontWeight: 600, color: 'var(--isp-primary)' }}>
+                        {r.partnerName} ({r.partnerCode})
+                      </Link>
+                    ) : (
+                      r.partnerName
+                    ),
+                },
+                { key: 'type', header: 'Type', render: (r) => <Badge tone="info">{r.lineType}</Badge> },
+                {
+                  key: 'amt',
+                  header: 'Amount',
+                  render: (r) => (
+                    <strong style={{ color: r.amountMinor.startsWith('-') ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
+                      {r.currency} {r.amountMinor}
+                    </strong>
+                  ),
+                },
+                { key: 'desc', header: 'Description', render: (r) => r.description ?? '—' },
+              ]}
+            />
+          )}
+        </div>
       )}
 
       {/* Wallet Action Modal */}
@@ -313,29 +485,33 @@ function WalletsContent({
               {actionPartner?.wallet?.currency ?? tenantCurrency}{' '}
               {actionPartner?.wallet?.availableBalanceMinor ?? '0'}
             </strong>
+            {actionType === 'withdraw' && actionPartner && actionPartner.tier !== 'FRANCHISE' ? (
+              <div>
+                Will return upward to parent{' '}
+                <strong>{actionPartner.parentPartnerId ? byId.get(actionPartner.parentPartnerId)?.name ?? 'Parent' : 'Parent'}</strong>.
+              </div>
+            ) : null}
           </div>
           {actionType === 'admin-credit' ? (
             <Select
-              label="Credit Type"
+              label="Credit Source (double-entry required)"
               value={creditKind}
               onChange={(e) => setCreditKind(e.target.value as 'PROMO' | 'LOAN')}
               options={[
-                { value: 'PROMO', label: 'Promotional Credit (Expense)' },
-                { value: 'LOAN', label: 'Loan Credit (Receivable)' },
+                { value: 'LOAN', label: 'Loan Credit (Franchise owes ISP later)' },
+                { value: 'PROMO', label: 'Promotional Credit (ISP expense / bonus)' },
               ]}
             />
           ) : null}
           {actionType === 'transfer' ? (
             <Select
-              label="Destination Partner *"
+              label="Direct Child Partner *"
               required
               value={transferToId}
               onChange={(e) => setTransferToId(e.target.value)}
               options={[
-                { value: '', label: 'Select partner…' },
-                ...allPartners
-                  .filter((x) => x.id !== actionPartner?.id)
-                  .map((x) => ({ value: x.id, label: `${x.name} (${tierLabel(x.tier)} · ${x.code})` })),
+                { value: '', label: 'Select direct child…' },
+                ...directChildren.map((x) => ({ value: x.id, label: `${x.name} (${tierLabel(x.tier)} · ${x.code})` })),
               ]}
             />
           ) : null}

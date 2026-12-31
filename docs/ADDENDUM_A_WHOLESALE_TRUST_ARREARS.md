@@ -100,10 +100,12 @@ All postings obey master plan §14 (double-entry, minor units, immutable, correl
 
 | Event | Debit | Credit |
 |---|---|---|
-| Partner cash deposit (1:1) | Cash/Bank (ISP holds funds) | Partner wallet liability (that partner) |
-| Downstream wallet funding (deduct-and-add) | Partner wallet liability (sender) | Partner wallet liability (receiver) |
-| Admin credit (loan) | Partner loan receivable | Partner wallet liability |
-| Admin promotional credit | Promotions expense | Partner wallet liability |
+| Partner cash deposit (1:1, **Franchise only — Strict Cascade**) | Cash/Bank (ISP holds funds) | Franchise wallet liability |
+| Downstream wallet funding (direct parent → direct child only) | Partner wallet liability (sender) | Partner wallet liability (receiver) |
+| Upward wallet withdrawal (child → direct parent) | Partner wallet liability (child) | Partner wallet liability (parent) |
+| Franchise settlement payout (Franchise → ISP) | Franchise wallet liability | Cash/Bank |
+| Admin credit (loan, **Franchise only**) | Partner loan receivable | Franchise wallet liability |
+| Admin promotional credit (**Franchise only**) | Promotions expense | Franchise wallet liability |
 | Trust/paid activation: wholesale | Partner wallet liability (activating reseller) | Wholesale revenue (ISP) |
 | Margin credit to upstream tier | Wholesale revenue (ISP) | Partner wallet liability (upstream partner) |
 | Arrears collection (reseller-collected cash) | Reseller collections receivable/settlement | Trust arrears recovery (contra) — **no wallet movement** |

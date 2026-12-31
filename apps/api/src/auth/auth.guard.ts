@@ -178,6 +178,41 @@ export class AuthGuard implements CanActivate {
         throw Errors.forbidden('TENANT_SUSPENDED', 'This ISP workspace is currently suspended.');
       }
       const { effective } = await this.rbac.effectiveFor(membership.id, membership.tenantId);
+
+      // Resolve partner scope (own partner + all descendants) if login is linked to a Partner.
+      let partnerId: string | null = null;
+      let partnerScopeIds: string[] | null = null;
+      const linkedPartner = await this.db.admin.partner.findFirst({
+        where: { tenantId: membership.tenantId, membershipId: membership.id },
+        select: { id: true },
+      });
+      if (linkedPartner) {
+        partnerId = linkedPartner.id;
+        const allPartners = await this.db.admin.partner.findMany({
+          where: { tenantId: membership.tenantId },
+          select: { id: true, parentPartnerId: true },
+        });
+        const childrenByParent = new Map<string, string[]>();
+        for (const pt of allPartners) {
+          if (!pt.parentPartnerId) continue;
+          const list = childrenByParent.get(pt.parentPartnerId) ?? [];
+          list.push(pt.id);
+          childrenByParent.set(pt.parentPartnerId, list);
+        }
+        const scopeSet = new Set<string>([linkedPartner.id]);
+        const queue = [linkedPartner.id];
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          for (const childId of childrenByParent.get(cur) ?? []) {
+            if (!scopeSet.has(childId)) {
+              scopeSet.add(childId);
+              queue.push(childId);
+            }
+          }
+        }
+        partnerScopeIds = Array.from(scopeSet);
+      }
+
       auth = {
         userId: user.id,
         email: user.email,
@@ -188,6 +223,8 @@ export class AuthGuard implements CanActivate {
         tenantId: membership.tenantId,
         membershipId: membership.id,
         branchId: membership.branchId,
+        partnerId,
+        partnerScopeIds,
         tokenPermissions: new Set(session.permissions),
         currentPermissions: effective,
         ip,

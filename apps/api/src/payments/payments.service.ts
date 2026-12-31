@@ -382,18 +382,22 @@ export class PaymentsService {
 
   async listPayments(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
-      let branchSubIds: string[] | null = null;
-      if (auth.branchId) {
+      let scopedSubIds: string[] | null = null;
+      if (auth.branchId || auth.partnerScopeIds) {
         const subs = await tx.subscriber.findMany({
-          where: { tenantId: auth.tenantId!, branchId: auth.branchId },
+          where: {
+            tenantId: auth.tenantId!,
+            ...(auth.branchId ? { branchId: auth.branchId } : {}),
+            ...(auth.partnerScopeIds ? { partnerRef: { in: auth.partnerScopeIds } } : {}),
+          },
           select: { id: true },
         });
-        branchSubIds = subs.map((s) => s.id);
+        scopedSubIds = subs.map((s) => s.id);
       }
       const rows = await tx.payment.findMany({
         where: {
           tenantId: auth.tenantId!,
-          ...(branchSubIds !== null ? { subscriberId: { in: branchSubIds } } : {}),
+          ...(scopedSubIds !== null ? { subscriberId: { in: scopedSubIds } } : {}),
         },
         include: { allocations: true, custody: true },
         orderBy: { createdAt: 'desc' },
@@ -407,18 +411,22 @@ export class PaymentsService {
 
   async listHandovers(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
-      let branchSubIds: string[] | null = null;
-      if (auth.branchId) {
+      let scopedSubIds: string[] | null = null;
+      if (auth.branchId || auth.partnerScopeIds) {
         const subs = await tx.subscriber.findMany({
-          where: { tenantId: auth.tenantId!, branchId: auth.branchId },
+          where: {
+            tenantId: auth.tenantId!,
+            ...(auth.branchId ? { branchId: auth.branchId } : {}),
+            ...(auth.partnerScopeIds ? { partnerRef: { in: auth.partnerScopeIds } } : {}),
+          },
           select: { id: true },
         });
-        branchSubIds = subs.map((s) => s.id);
+        scopedSubIds = subs.map((s) => s.id);
       }
       const rows = await tx.staffCashCustody.findMany({
         where: {
           tenantId: auth.tenantId!,
-          ...(branchSubIds !== null ? { payment: { subscriberId: { in: branchSubIds } } } : {}),
+          ...(scopedSubIds !== null ? { payment: { subscriberId: { in: scopedSubIds } } } : {}),
         },
         include: { payment: { select: { receiptNumber: true, paymentDate: true, subscriberId: true } } },
         orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
@@ -542,7 +550,21 @@ export class PaymentsService {
   }
 
   async depositWallet(auth: AuthContext, partnerId: string, input: z.infer<typeof walletAmountSchema>) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot access a wallet outside your partner hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId! },
+        select: { id: true, name: true, tier: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      if (partner.tier !== 'FRANCHISE') {
+        throw Errors.conflict(
+          'DIRECT_DEPOSIT_ONLY_FOR_FRANCHISE',
+          'Only Franchises can receive direct ISP deposits. Fund Dealers and Sub-Dealers by transferring from their parent partner wallet.',
+        );
+      }
       const locked = await this.lockWalletsTx(tx, auth.tenantId!, [partnerId]);
       const wallet = locked.get(partnerId)!;
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
@@ -611,9 +633,23 @@ export class PaymentsService {
   }
 
   async adminCreditWallet(auth: AuthContext, partnerId: string, input: z.infer<typeof walletAmountSchema>) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot access a wallet outside your partner hierarchy.');
+    }
     const kind = input.creditKind ?? 'PROMO';
     const debitAccount = kind === 'LOAN' ? '1150' : '5100';
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId! },
+        select: { id: true, name: true, tier: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      if (partner.tier !== 'FRANCHISE') {
+        throw Errors.conflict(
+          'DIRECT_CREDIT_ONLY_FOR_FRANCHISE',
+          'Only Franchises can receive direct ISP loan/promo credits. Fund Dealers and Sub-Dealers by transferring from their parent partner wallet.',
+        );
+      }
       const locked = await this.lockWalletsTx(tx, auth.tenantId!, [partnerId]);
       const wallet = locked.get(partnerId)!;
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
@@ -667,7 +703,29 @@ export class PaymentsService {
 
   async transferWallet(auth: AuthContext, fromPartnerId: string, input: z.infer<typeof walletTransferSchema>) {
     if (fromPartnerId === input.toPartnerId) throw Errors.validation('Cannot transfer to the same wallet.');
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(fromPartnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You can only transfer from your own partner hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const [senderPartner, receiverPartner] = await Promise.all([
+        tx.partner.findFirst({
+          where: { id: fromPartnerId, tenantId: auth.tenantId! },
+          select: { id: true, name: true, tier: true },
+        }),
+        tx.partner.findFirst({
+          where: { id: input.toPartnerId, tenantId: auth.tenantId! },
+          select: { id: true, name: true, tier: true, parentPartnerId: true },
+        }),
+      ]);
+      if (!senderPartner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Sender partner not found.');
+      if (!receiverPartner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Receiver partner not found.');
+      if (receiverPartner.parentPartnerId !== fromPartnerId) {
+        throw Errors.conflict(
+          'TRANSFER_MUST_BE_DIRECT_CHILD',
+          `Strict Cascade rule: funds can only be transferred from a parent to its direct child (Franchise → Dealer, Dealer → Sub-Dealer). "${receiverPartner.name}" is not a direct child of "${senderPartner.name}".`,
+        );
+      }
+
       // Deterministic ascending lock order prevents deadlocks (WS-WAL-003)
       const locked = await this.lockWalletsTx(tx, auth.tenantId!, [fromPartnerId, input.toPartnerId]);
       const src = locked.get(fromPartnerId)!;
@@ -752,8 +810,23 @@ export class PaymentsService {
   }
 
   async withdrawWallet(auth: AuthContext, partnerId: string, input: z.infer<typeof walletAmountSchema>) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot withdraw from a wallet outside your partner hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
-      const locked = await this.lockWalletsTx(tx, auth.tenantId!, [partnerId]);
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId! },
+        select: { id: true, name: true, tier: true, parentPartnerId: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+      const isUpwardReturn = partner.tier !== 'FRANCHISE';
+      if (isUpwardReturn && !partner.parentPartnerId) {
+        throw Errors.conflict('PARTNER_PARENT_MISSING', 'This partner has no parent partner to return funds to.');
+      }
+
+      const lockIds = isUpwardReturn ? [partnerId, partner.parentPartnerId!] : [partnerId];
+      const locked = await this.lockWalletsTx(tx, auth.tenantId!, lockIds);
       const wallet = locked.get(partnerId)!;
       if (wallet.iou_balance_minor > 0n) {
         throw Errors.conflict(
@@ -765,6 +838,94 @@ export class PaymentsService {
         throw Errors.conflict('INSUFFICIENT_WALLET_BALANCE', 'Insufficient available balance for withdrawal.');
       }
 
+      if (isUpwardReturn) {
+        const parentWallet = locked.get(partner.parentPartnerId!)!;
+        if (parentWallet.currency !== wallet.currency) {
+          throw Errors.conflict(
+            'CURRENCY_MISMATCH',
+            `Cannot return funds between wallets in different currencies (${wallet.currency} vs ${parentWallet.currency}).`,
+          );
+        }
+        const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
+          tenantId: auth.tenantId!,
+          postingDate: new Date(),
+          sourceType: 'WALLET_WITHDRAWAL',
+          sourceId: partnerId,
+          postingKey: `wwd:${input.idempotencyKey}`,
+          currency: wallet.currency,
+          description: input.description ?? `Upward withdrawal returned to parent wallet`,
+          lines: [
+            { accountCode: '2000', debitMinor: input.amountMinor, creditMinor: 0n, partnerId, memo: 'Upward withdrawal out' },
+            { accountCode: '2000', debitMinor: 0n, creditMinor: input.amountMinor, partnerId: partner.parentPartnerId!, memo: 'Upward withdrawal received' },
+          ],
+          actorUserId: auth.userId,
+        });
+        if (idempotentReplay) return { data: { idempotentReplay: true, journalId: entry.id } };
+
+        const updatedChild = await tx.partnerWallet.update({
+          where: { id: wallet.id },
+          data: { availableBalanceMinor: { decrement: input.amountMinor }, version: { increment: 1 } },
+        });
+        await tx.partnerWallet.update({
+          where: { id: parentWallet.id },
+          data: { availableBalanceMinor: { increment: input.amountMinor }, version: { increment: 1 } },
+        });
+        await tx.walletJournalLine.createMany({
+          data: [
+            {
+              tenantId: auth.tenantId!,
+              walletId: wallet.id,
+              entryGroupId: entry.id,
+              lineType: 'TRANSFER',
+              amountMinor: -input.amountMinor,
+              currency: wallet.currency,
+              sourceEventKey: `wwd:${input.idempotencyKey}:out`,
+              description: input.description
+                ? `Withdrawal to parent: ${input.description}`
+                : 'Withdrawal returned to parent wallet',
+            },
+            {
+              tenantId: auth.tenantId!,
+              walletId: parentWallet.id,
+              entryGroupId: entry.id,
+              lineType: 'TRANSFER',
+              amountMinor: input.amountMinor,
+              currency: wallet.currency,
+              sourceEventKey: `wwd:${input.idempotencyKey}:in`,
+              description: input.description
+                ? `Returned from ${partner.name}: ${input.description}`
+                : `Returned from ${partner.name}`,
+            },
+          ],
+        });
+        await writeAudit(tx, {
+          tenantId: auth.tenantId,
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+          actorUserId: auth.userId,
+          actorMembershipId: auth.membershipId,
+          action: 'wallet.withdrawn_to_parent',
+          resourceType: 'partner_wallet',
+          resourceId: wallet.id,
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          correlationId: auth.requestId,
+          metadata: {
+            partnerId,
+            toParentPartnerId: partner.parentPartnerId,
+            amountMinor: input.amountMinor.toString(),
+            currency: wallet.currency,
+          },
+        });
+        return {
+          data: {
+            idempotentReplay: false,
+            journalId: entry.id,
+            returnedToParentPartnerId: partner.parentPartnerId,
+            availableBalanceMinor: updatedChild.availableBalanceMinor.toString(),
+          },
+        };
+      }
+
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
         postingDate: new Date(),
@@ -772,7 +933,7 @@ export class PaymentsService {
         sourceId: partnerId,
         postingKey: `wwd:${input.idempotencyKey}`,
         currency: wallet.currency,
-        description: input.description ?? 'Partner settlement payout',
+        description: input.description ?? 'Franchise settlement payout to ISP',
         lines: [
           { accountCode: '2000', debitMinor: input.amountMinor, creditMinor: 0n, partnerId, memo: 'Payout' },
           { accountCode: '1000', debitMinor: 0n, creditMinor: input.amountMinor, partnerId, memo: 'Cash payout' },
@@ -794,7 +955,7 @@ export class PaymentsService {
           amountMinor: -input.amountMinor,
           currency: wallet.currency,
           sourceEventKey: `wwd:${input.idempotencyKey}`,
-          description: input.description ? `Withdrawal: ${input.description}` : 'Withdrawal: Partner settlement payout',
+          description: input.description ? `Withdrawal to ISP: ${input.description}` : 'Withdrawal: Franchise settlement payout to ISP',
         },
       });
       await writeAudit(tx, {
@@ -811,6 +972,61 @@ export class PaymentsService {
         metadata: { partnerId, amountMinor: input.amountMinor.toString(), currency: wallet.currency },
       });
       return { data: { idempotentReplay: false, journalId: entry.id, availableBalanceMinor: updated.availableBalanceMinor.toString() } };
+    });
+  }
+
+  async listWalletTransactions(
+    auth: AuthContext,
+    filter: { partnerId?: string; lineType?: string; limit?: number },
+  ) {
+    if (filter.partnerId && auth.partnerScopeIds && !auth.partnerScopeIds.includes(filter.partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'Cannot view wallet transactions outside your partner hierarchy.');
+    }
+    const take = Math.min(200, Math.max(1, filter.limit ?? 100));
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const wallets = await tx.partnerWallet.findMany({
+        where: {
+          tenantId: auth.tenantId!,
+          ...(filter.partnerId
+            ? { partnerId: filter.partnerId }
+            : auth.partnerScopeIds
+              ? { partnerId: { in: auth.partnerScopeIds } }
+              : {}),
+        },
+        include: { partner: { select: { id: true, name: true, code: true, tier: true } } },
+      });
+      const walletMap = new Map(wallets.map((w) => [w.id, w.partner]));
+      const walletIds = wallets.map((w) => w.id);
+      if (walletIds.length === 0) return { data: [] };
+
+      const validTypes = new Set(['DEPOSIT', 'TRANSFER', 'ADJUSTMENT', 'ACTIVATION_DEBIT', 'MARGIN_PENDING', 'MARGIN_RELEASE', 'REVERSAL', 'IOU_REPAYMENT']);
+      const rows = await tx.walletJournalLine.findMany({
+        where: {
+          tenantId: auth.tenantId!,
+          walletId: { in: walletIds },
+          ...(filter.lineType && validTypes.has(filter.lineType) ? { lineType: filter.lineType as never } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+      });
+      return {
+        data: rows.map((r) => {
+          const partner = walletMap.get(r.walletId) ?? null;
+          return {
+            id: r.id,
+            walletId: r.walletId,
+            partnerId: partner?.id ?? null,
+            partnerName: partner?.name ?? 'Unknown',
+            partnerCode: partner?.code ?? '',
+            partnerTier: partner?.tier ?? '',
+            lineType: r.lineType,
+            amountMinor: r.amountMinor.toString(),
+            currency: r.currency,
+            description: r.description,
+            createdAt: r.createdAt.toISOString(),
+          };
+        }),
+      };
     });
   }
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
@@ -50,6 +50,21 @@ export class PaymentsController {
     @Body() body: unknown,
   ) {
     return this.payments.confirmHandover(auth, id, parseWith(confirmHandoverSchema, body));
+  }
+
+  @Get('wallets/transactions')
+  @RequirePermission('partner.wallet.read')
+  listWalletTransactions(
+    @CurrentAuth() auth: AuthContext,
+    @Query('partnerId') partnerId?: string,
+    @Query('lineType') lineType?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.payments.listWalletTransactions(auth, {
+      partnerId: partnerId || undefined,
+      lineType: lineType || undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
   }
 
   @Post('wallets/:partnerId/deposit')

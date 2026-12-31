@@ -326,7 +326,43 @@ export class SubscribersService {
     return {
       tenantId: auth.tenantId!,
       ...(auth.branchId ? { branchId: auth.branchId } : {}),
+      ...(auth.partnerScopeIds ? { partnerRef: { in: auth.partnerScopeIds } } : {}),
     };
+  }
+
+  private async validatePartnerRefTx(
+    tx: Prisma.TransactionClient,
+    auth: AuthContext,
+    partnerRef: string | null | undefined,
+  ): Promise<void> {
+    if (!partnerRef) {
+      if (auth.partnerScopeIds) {
+        throw Errors.forbidden(
+          'PARTNER_REQUIRED',
+          'Partner logins must assign subscribers to their own partner or a downline partner.',
+        );
+      }
+      return;
+    }
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerRef)) {
+      throw Errors.forbidden(
+        'PARTNER_SCOPE_EXCEEDED',
+        'You cannot assign a subscriber to a partner outside your hierarchy.',
+      );
+    }
+    const partner = await tx.partner.findFirst({
+      where: { id: partnerRef, tenantId: auth.tenantId! },
+      select: { id: true, name: true, status: true },
+    });
+    if (!partner) {
+      throw Errors.badRequest('PARTNER_NOT_FOUND', 'Assigned partner does not exist in this workspace.');
+    }
+    if (partner.status !== 'ACTIVE') {
+      throw Errors.conflict(
+        'PARTNER_NOT_ACTIVE',
+        `Cannot assign a subscriber to partner "${partner.name}" because it is ${partner.status}.`,
+      );
+    }
   }
 
   // --- Custom Field Definitions ---
@@ -576,6 +612,7 @@ export class SubscribersService {
         }
 
         // 4. Create subscriber
+        await this.validatePartnerRefTx(tx, auth, input.partnerRef);
         const sub = await tx.subscriber.create({
           data: {
             tenantId: auth.tenantId!,
@@ -1004,6 +1041,9 @@ export class SubscribersService {
       }
 
       const cleanEmail = input.email === '' ? null : input.email;
+      if (input.partnerRef !== undefined) {
+        await this.validatePartnerRefTx(tx, auth, input.partnerRef);
+      }
       const updated = await tx.subscriber.update({
         where: { id: before.id },
         data: {

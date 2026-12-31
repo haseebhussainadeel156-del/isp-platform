@@ -155,8 +155,12 @@ export class PartnersService {
   async list(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partners = await tx.partner.findMany({
-        where: { tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
-        include: { wallet: { select: { id: true, currency: true, availableBalanceMinor: true, pendingBalanceMinor: true, heldBalanceMinor: true, iouBalanceMinor: true } } },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(auth.branchId ? { branchId: auth.branchId } : {}),
+          ...(auth.partnerScopeIds ? { id: { in: auth.partnerScopeIds } } : {}),
+        },
+        include: { wallet: { select: { id: true, currency: true, availableBalanceMinor: true, pendingBalanceMinor: true, heldBalanceMinor: true, iouBalanceMinor: true, iouCapMinor: true } } },
         orderBy: [{ tier: 'asc' }, { name: 'asc' }],
       });
       return {
@@ -170,6 +174,7 @@ export class PartnersService {
                 pendingBalanceMinor: p.wallet.pendingBalanceMinor.toString(),
                 heldBalanceMinor: p.wallet.heldBalanceMinor.toString(),
                 iouBalanceMinor: p.wallet.iouBalanceMinor.toString(),
+                iouCapMinor: p.wallet.iouCapMinor.toString(),
               }
             : null,
         })),
@@ -180,11 +185,30 @@ export class PartnersService {
   async tree(auth: AuthContext) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const rows = await tx.partner.findMany({
-        where: { tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(auth.branchId ? { branchId: auth.branchId } : {}),
+          ...(auth.partnerScopeIds ? { id: { in: auth.partnerScopeIds } } : {}),
+        },
+        include: { wallet: { select: { currency: true, availableBalanceMinor: true } } },
         orderBy: [{ tier: 'asc' }, { name: 'asc' }],
       });
-      type Node = ReturnType<typeof toPartnerDto> & { children: Node[] };
-      const byId = new Map<string, Node>(rows.map((r) => [r.id, { ...toPartnerDto(r), children: [] }]));
+      type Node = ReturnType<typeof toPartnerDto> & {
+        wallet?: { currency: string; availableBalanceMinor: string } | null;
+        children: Node[];
+      };
+      const byId = new Map<string, Node>(
+        rows.map((r) => [
+          r.id,
+          {
+            ...toPartnerDto(r),
+            wallet: r.wallet
+              ? { currency: r.wallet.currency, availableBalanceMinor: r.wallet.availableBalanceMinor.toString() }
+              : null,
+            children: [],
+          },
+        ]),
+      );
       const roots: Node[] = [];
       for (const node of byId.values()) {
         if (node.parentPartnerId && byId.has(node.parentPartnerId)) {
@@ -198,6 +222,9 @@ export class PartnersService {
   }
 
   async getOne(auth: AuthContext, id: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(id)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot view a partner outside your hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({
         where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
@@ -265,6 +292,9 @@ export class PartnersService {
   }
 
   async listSubscribers(auth: AuthContext, id: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(id)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot view subscribers outside your partner hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({
         where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
@@ -423,6 +453,14 @@ export class PartnersService {
   async create(auth: AuthContext, input: z.infer<typeof createPartnerSchema>) {
     try {
       const created = await this.db.withTenant(auth.tenantId!, async (tx) => {
+        if (auth.partnerScopeIds) {
+          if (!input.parentPartnerId || !auth.partnerScopeIds.includes(input.parentPartnerId)) {
+            throw Errors.forbidden(
+              'PARTNER_SCOPE_EXCEEDED',
+              'Partner logins can only create downline partners under their own partner hierarchy.',
+            );
+          }
+        }
         let parentTier: PartnerTier | null = null;
         if (input.parentPartnerId) {
           const parent = await tx.partner.findFirst({
@@ -533,6 +571,9 @@ export class PartnersService {
         'Partner lineage cannot be edited directly. Use the admin downline-reassignment tool.',
       );
     }
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(id)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot edit a partner outside your hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const before = await tx.partner.findFirst({
         where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
@@ -627,6 +668,12 @@ export class PartnersService {
 
   /** Admin downline-reassignment tool with whole-chain pricing validation gate (WS-PRO-001). */
   async reassignParent(auth: AuthContext, id: string, input: z.infer<typeof reassignParentSchema>) {
+    if (auth.partnerScopeIds) {
+      throw Errors.forbidden(
+        'LINEAGE_IMMUTABLE',
+        'Partner lineage cannot be reassigned by partner logins. Contact an ISP administrator.',
+      );
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const allPartners = await tx.partner.findMany({ where: { tenantId: auth.tenantId! } });
       const byId = new Map(allPartners.map((p) => [p.id, p]));
@@ -713,6 +760,9 @@ export class PartnersService {
   // --- G2: Wallet Statement Shell (no money postings in Phase 2) ---
 
   async getWalletStatement(auth: AuthContext, partnerId: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot view a wallet outside your partner hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({
         where: { id: partnerId, tenantId: auth.tenantId! },
@@ -760,6 +810,9 @@ export class PartnersService {
   // --- G3: Package assignment with whole-chain WS-RATE-001 validation ---
 
   async listAssignments(auth: AuthContext, partnerId: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot view rates outside your partner hierarchy.');
+    }
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const partner = await tx.partner.findFirst({ where: { id: partnerId, tenantId: auth.tenantId! } });
       if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');

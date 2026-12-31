@@ -642,10 +642,10 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
                   <span>IOU Cap: <strong>{walletQuery.data.wallet.iouCapMinor === '0' ? 'Uncapped' : walletQuery.data.wallet.iouCapMinor}</strong></span>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {canTopup ? <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Deposit</Button> : null}
-                  {canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>Admin Credit</Button> : null}
-                  {canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('transfer')}>Transfer</Button> : null}
-                  {canWithdraw ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>Withdraw</Button> : null}
+                  {p.tier === 'FRANCHISE' && canTopup ? <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>Deposit</Button> : null}
+                  {p.tier === 'FRANCHISE' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('admin-credit')}>Admin Credit</Button> : null}
+                  {p.tier !== 'SUB_DEALER' && canAdjust ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('transfer')}>{p.tier === 'FRANCHISE' ? 'Transfer to Dealer' : 'Transfer to Sub-Dealer'}</Button> : null}
+                  {canWithdraw ? <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>{p.tier === 'FRANCHISE' ? 'Withdraw to ISP' : 'Withdraw to Parent'}</Button> : null}
                 </div>
               </div>
             </Card>
@@ -836,13 +836,14 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         <form onSubmit={(e) => void handleReassign(e)}>
           <Select
             label="New Parent Partner"
+            required
             value={reassignParentId}
             onChange={(e) => setReassignParentId(e.target.value)}
             options={[
-              { value: '', label: '(Top-level under ISP — Franchise only)' },
+              { value: '', label: `Select new ${p.tier === 'DEALER' ? 'Franchise' : 'Dealer'}…` },
               ...(allPartnersQuery.data ?? [])
-                .filter((x) => x.id !== p.id)
-                .map((x) => ({ value: x.id, label: `${x.name} (${x.tier})` })),
+                .filter((x) => x.id !== p.id && x.tier === (p.tier === 'DEALER' ? 'FRANCHISE' : 'DEALER'))
+                .map((x) => ({ value: x.id, label: `${x.name} (${x.code})` })),
             ]}
           />
           <Input label="Reason (audited)" required value={reassignReason} onChange={(e) => setReassignReason(e.target.value)} />
@@ -869,15 +870,13 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           ) : null}
           {walletAction === 'transfer' ? (
             <Select
-              label="Recipient Partner"
+              label={`Direct Child ${p.tier === 'FRANCHISE' ? 'Dealer' : 'Sub-Dealer'}`}
               required
               value={transferToId}
               onChange={(e) => setTransferToId(e.target.value)}
               options={[
-                { value: '', label: 'Select partner…' },
-                ...(allPartnersQuery.data ?? [])
-                  .filter((x) => x.id !== p.id)
-                  .map((x) => ({ value: x.id, label: `${x.name} (${x.tier})` })),
+                { value: '', label: 'Select direct child…' },
+                ...children.map((x) => ({ value: x.id, label: `${x.name} (${x.code})` })),
               ]}
             />
           ) : null}
