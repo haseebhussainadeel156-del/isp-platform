@@ -1010,8 +1010,6 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
               ))}
             </div>
           )}
-        </div>
-      ) : null}
 
           </section>
 
