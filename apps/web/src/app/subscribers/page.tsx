@@ -183,40 +183,45 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
       setDupes([]);
       setOverrideReason('');
       await qc.invalidateQueries({ queryKey: ['subscribers'] });
-      toast.push('Subscriber created (provisioning queued safely; no network calls).', 'success');
+      toast.push('Customer created.', 'success');
     } catch (err) {
-      toast.push(err instanceof Error ? err.message : 'Create failed', 'error');
+      toast.push(err instanceof Error ? err.message : 'Could not create customer.', 'error');
     }
   }
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-        <h1 style={{ margin: 0, fontSize: 22 }}>{t.subscribers.title}</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18, flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1 style={{ margin: 0 }}>Customers</h1>
+          <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+            Manage customers, assign packages, activate plans, and track payments.
+          </p>
+        </div>
         {canCreate ? (
           <Button type="button" onClick={() => setOpen(true)}>
-            {t.subscribers.createSubscriber}
+            + Add customer
           </Button>
         ) : null}
       </div>
 
       <Card>
         <Input
-          label="Search"
+          label="Search customers"
           placeholder="Name, reference, phone, or email…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </Card>
 
-      <div style={{ marginTop: 14 }}>
+      <div style={{ marginTop: 16 }}>
         {listQuery.isError ? (
-          <ErrorState message="Could not load subscribers." onRetry={() => void listQuery.refetch()} />
+          <ErrorState message="Could not load customers." onRetry={() => void listQuery.refetch()} />
         ) : (
           <Table
             loading={listQuery.isLoading}
             rows={listQuery.data ?? []}
-            emptyText="No subscribers found."
+            emptyText="No customers found."
             columns={[
               {
                 key: 'ref',
@@ -227,7 +232,7 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
                   </Link>
                 ),
               },
-              { key: 'name', header: 'Name', render: (s) => s.displayName },
+              { key: 'name', header: 'Name', render: (s) => <strong>{s.displayName}</strong> },
               { key: 'phone', header: 'Phone', render: (s) => s.phone },
               { key: 'services', header: 'Services', render: (s) => s.serviceCount },
               {

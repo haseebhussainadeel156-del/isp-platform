@@ -80,10 +80,15 @@ function SearchContent() {
 
   return (
     <div>
-      <h1 style={{ margin: '0 0 14px', fontSize: 22 }}>{t.search.title}</h1>
+      <div style={{ marginBottom: 20 }}>
+        <h1 style={{ margin: 0 }}>Search</h1>
+        <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+          Quickly find customers, packages, partners, and staff in one place.
+        </p>
+      </div>
       <Card>
         <Input
-          label="Search subscribers, packages, partners, and staff"
+          label="Search customers, packages, partners, and staff"
           placeholder="Type at least 2 characters…"
           value={q}
           onChange={(e) => setQ(e.target.value)}

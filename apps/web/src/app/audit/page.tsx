@@ -5,7 +5,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Badge, Button, Card, ErrorState, Input, Select, Table } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
-import { t } from '@/lib/i18n';
 
 interface AuditRow {
   id: string;
@@ -16,6 +15,16 @@ interface AuditRow {
   resourceId: string | null;
   outcome: string;
   correlationId: string | null;
+}
+
+function humanAction(action: string) {
+  return action.replace(/[._]/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function humanActor(actor: string) {
+  if (actor === 'PLATFORM_OWNER') return 'Platform owner';
+  if (actor === 'USER') return 'Staff / User';
+  return actor.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 }
 
 function AuditContent() {
@@ -40,56 +49,71 @@ function AuditContent() {
 
   return (
     <div>
-      <h1 style={{ margin: '0 0 14px', fontSize: 22 }}>{t.audit.title}</h1>
+      <div style={{ marginBottom: 20 }}>
+        <h1 style={{ margin: 0 }}>Activity Log</h1>
+        <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+          See who changed what and when across your workspace.
+        </p>
+      </div>
+
       <Card>
         <form onSubmit={applyFilters} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
-          <Input
-            label="Action"
-            placeholder="settings.updated"
-            value={action}
-            onChange={(e) => setAction(e.target.value)}
-          />
-          <Select
-            label="Outcome"
-            value={outcome}
-            onChange={(e) => setOutcome(e.target.value)}
-            options={[
-              { value: '', label: 'All' },
-              { value: 'SUCCESS', label: 'SUCCESS' },
-              { value: 'DENIED', label: 'DENIED' },
-            ]}
-          />
-          <Input
-            label="Correlation ID"
-            placeholder="req-..."
-            value={correlationId}
-            onChange={(e) => setCorrelationId(e.target.value)}
-          />
-          <Button type="submit" style={{ marginBottom: 12 }}>
+          <div style={{ flex: '1 1 200px' }}>
+            <Input
+              label="Action"
+              placeholder="e.g. wallet, subscriber, partner"
+              value={action}
+              onChange={(e) => setAction(e.target.value)}
+            />
+          </div>
+          <div style={{ minWidth: 160 }}>
+            <Select
+              label="Result"
+              value={outcome}
+              onChange={(e) => setOutcome(e.target.value)}
+              options={[
+                { value: '', label: 'All results' },
+                { value: 'SUCCESS', label: 'Succeeded' },
+                { value: 'DENIED', label: 'Blocked' },
+              ]}
+            />
+          </div>
+          <div style={{ flex: '1 1 180px' }}>
+            <Input
+              label="Request ID (optional)"
+              placeholder="req-..."
+              value={correlationId}
+              onChange={(e) => setCorrelationId(e.target.value)}
+            />
+          </div>
+          <Button type="submit" style={{ marginBottom: 13 }}>
             Filter
           </Button>
         </form>
       </Card>
 
-      <div style={{ marginTop: 14 }}>
+      <div style={{ marginTop: 16 }}>
         {query.isError ? (
-          <ErrorState message="Could not load audit trail." onRetry={() => void query.refetch()} />
+          <ErrorState message="Could not load activity log." onRetry={() => void query.refetch()} />
         ) : (
           <Table
             loading={query.isLoading}
             rows={query.data ?? []}
-            emptyText="No matching audit events."
+            emptyText="No matching activity yet."
             columns={[
-              { key: 'time', header: 'Time', render: (r) => new Date(r.createdAt).toLocaleString() },
-              { key: 'actor', header: 'Actor', render: (r) => r.actorType },
-              { key: 'action', header: 'Action', render: (r) => <code>{r.action}</code> },
+              { key: 'time', header: 'Date & time', render: (r) => <span style={{ whiteSpace: 'nowrap' }}>{new Date(r.createdAt).toLocaleString()}</span> },
+              { key: 'actor', header: 'Who', render: (r) => humanActor(r.actorType) },
+              { key: 'action', header: 'What happened', render: (r) => <strong>{humanAction(r.action)}</strong> },
               {
                 key: 'outcome',
-                header: 'Outcome',
-                render: (r) => <Badge tone={r.outcome === 'SUCCESS' ? 'success' : 'danger'}>{r.outcome}</Badge>,
+                header: 'Result',
+                render: (r) => (
+                  <Badge tone={r.outcome === 'SUCCESS' ? 'success' : 'danger'}>
+                    {r.outcome === 'SUCCESS' ? 'Succeeded' : 'Blocked'}
+                  </Badge>
+                ),
               },
-              { key: 'resource', header: 'Resource', render: (r) => `${r.resourceType ?? '—'}` },
-              { key: 'corr', header: 'Correlation ID', render: (r) => r.correlationId ?? '—' },
+              { key: 'resource', header: 'Area', render: (r) => r.resourceType ? humanAction(r.resourceType) : '—' },
             ]}
           />
         )}

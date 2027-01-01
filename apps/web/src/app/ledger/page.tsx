@@ -2,10 +2,11 @@
 
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, ErrorState, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
-import { t } from '@/lib/i18n';
+import { formatMinor } from '@/lib/money';
+import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface TrialRow {
   id: string;
@@ -33,9 +34,24 @@ interface ExceptionRow {
   status: string;
 }
 
+function accountTypeLabel(t: string) {
+  if (t === 'ASSET') return 'Asset';
+  if (t === 'LIABILITY') return 'Liability';
+  if (t === 'EQUITY') return 'Equity';
+  if (t === 'REVENUE') return 'Income';
+  if (t === 'EXPENSE') return 'Expense';
+  if (t === 'CONTRA') return 'Adjustment';
+  return t;
+}
+
+function sourceLabel(s: string) {
+  return s.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+}
+
 function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const { currency } = useTenantCurrency();
   const [tab, setTab] = React.useState(canReadReports ? 'tb' : 'journals');
 
   const tbQuery = useQuery({
@@ -60,57 +76,85 @@ function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
   });
 
   const tabs = [
-    ...(canReadReports ? [{ id: 'tb', label: 'Trial Balance' }] : []),
-    { id: 'journals', label: 'Journal Entries' },
-    ...(canReadReports ? [{ id: 'recon', label: 'Reconciliation' }] : []),
+    ...(canReadReports ? [{ id: 'tb', label: 'Account Summary' }] : []),
+    { id: 'journals', label: 'Transaction Log' },
+    ...(canReadReports ? [{ id: 'recon', label: 'Wallet Check' }] : []),
   ];
 
   return (
     <div>
-      <h1 style={{ margin: '0 0 14px', fontSize: 22 }}>{t.ledger.title}</h1>
+      <div style={{ marginBottom: 20 }}>
+        <h1 style={{ margin: 0 }}>Reports</h1>
+        <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+          Review account balances, transaction history, and make sure all wallets match your books.
+        </p>
+      </div>
+
       <Tabs activeId={tab} onChange={setTab} items={tabs} />
+
       {tab === 'tb' ? (
-        <Card>
-          <div style={{ marginBottom: 10, fontSize: 13 }}>
-            Status:{' '}
-            <Badge tone={tbQuery.data?.balanced ? 'success' : 'danger'}>
-              {tbQuery.data?.balanced ? 'BALANCED' : 'UNBALANCED'}
-            </Badge>{' '}
-            · Debits: <strong>{tbQuery.data?.totalDebitMinor ?? '0'}</strong> · Credits:{' '}
-            <strong>{tbQuery.data?.totalCreditMinor ?? '0'}</strong>
+        tbQuery.isError ? (
+          <ErrorState message="Could not load account summary." onRetry={() => void tbQuery.refetch()} />
+        ) : (
+          <div style={{ display: 'grid', gap: 16 }}>
+            <div className="isp-grid">
+              <Card>
+                <div className="isp-detail-label">Balance status</div>
+                <div style={{ marginTop: 8 }}>
+                  <Badge tone={tbQuery.data?.balanced ? 'success' : 'danger'}>
+                    {tbQuery.data?.balanced ? 'Balanced' : 'Needs check'}
+                  </Badge>
+                </div>
+              </Card>
+              <Card>
+                <div className="isp-detail-label">Total debits</div>
+                <div className="isp-kpi-value">{formatMinor(tbQuery.data?.totalDebitMinor ?? '0', currency)}</div>
+              </Card>
+              <Card>
+                <div className="isp-detail-label">Total credits</div>
+                <div className="isp-kpi-value">{formatMinor(tbQuery.data?.totalCreditMinor ?? '0', currency)}</div>
+              </Card>
+            </div>
+            <Table
+              loading={tbQuery.isLoading}
+              rows={(tbQuery.data?.rows ?? []).map((r) => ({ ...r, id: r.code }))}
+              emptyText="No account activity yet."
+              columns={[
+                { key: 'code', header: 'Code', render: (r) => <strong>{r.code}</strong> },
+                { key: 'name', header: 'Account', render: (r) => r.name },
+                { key: 'type', header: 'Category', render: (r) => <Badge tone="neutral">{accountTypeLabel(r.accountType)}</Badge> },
+                { key: 'dr', header: 'Debit', render: (r) => formatMinor(r.debitMinor, currency) },
+                { key: 'cr', header: 'Credit', render: (r) => formatMinor(r.creditMinor, currency) },
+              ]}
+            />
           </div>
-          <Table
-            loading={tbQuery.isLoading}
-            rows={(tbQuery.data?.rows ?? []).map((r) => ({ ...r, id: r.code }))}
-            emptyText="No journal activity yet."
-            columns={[
-              { key: 'code', header: 'Code', render: (r) => <strong>{r.code}</strong> },
-              { key: 'name', header: 'Account', render: (r) => r.name },
-              { key: 'type', header: 'Type', render: (r) => r.accountType },
-              { key: 'dr', header: 'Debit (minor)', render: (r) => r.debitMinor },
-              { key: 'cr', header: 'Credit (minor)', render: (r) => r.creditMinor },
-            ]}
-          />
-        </Card>
+        )
       ) : null}
 
       {tab === 'journals' ? (
-        <Table
-          loading={jrnQuery.isLoading}
-          rows={jrnQuery.data ?? []}
-          emptyText="No journals posted yet."
-          columns={[
-            { key: 'num', header: 'Entry', render: (j) => <strong>{j.entryNumber}</strong> },
-            { key: 'date', header: 'Date', render: (j) => j.postingDate },
-            { key: 'src', header: 'Source', render: (j) => j.sourceType },
-            { key: 'desc', header: 'Description', render: (j) => j.description },
-          ]}
-        />
+        jrnQuery.isError ? (
+          <ErrorState message="Could not load transaction log." onRetry={() => void jrnQuery.refetch()} />
+        ) : (
+          <Table
+            loading={jrnQuery.isLoading}
+            rows={jrnQuery.data ?? []}
+            emptyText="No transactions recorded yet."
+            columns={[
+              { key: 'num', header: 'Entry #', render: (j) => <strong>{j.entryNumber}</strong> },
+              { key: 'date', header: 'Date', render: (j) => new Date(j.postingDate).toLocaleDateString() },
+              { key: 'src', header: 'Type', render: (j) => <Badge tone="info">{sourceLabel(j.sourceType)}</Badge> },
+              { key: 'desc', header: 'Details', render: (j) => j.description },
+            ]}
+          />
+        )
       ) : null}
 
       {tab === 'recon' ? (
         <div>
-          <div style={{ marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--isp-muted)' }}>
+              Compares every partner wallet against recorded transactions to catch any mismatch.
+            </p>
             <Button
               type="button"
               size="sm"
@@ -121,27 +165,41 @@ function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
                   ).data;
                   await qc.invalidateQueries({ queryKey: ['reconciliation'] });
                   toast.push(
-                    `Checked ${res.checkedWallets} wallet(s); ${res.exceptionsCreated} exception(s) found.`,
-                    'info',
+                    res.exceptionsCreated === 0
+                      ? `All ${res.checkedWallets} wallet(s) match perfectly.`
+                      : `Checked ${res.checkedWallets} wallet(s); found ${res.exceptionsCreated} mismatch(es).`,
+                    res.exceptionsCreated === 0 ? 'success' : 'info',
                   );
                 } catch (err) {
-                  toast.push(err instanceof Error ? err.message : 'Reconciliation check failed', 'error');
+                  toast.push(err instanceof Error ? err.message : 'Could not run wallet check.', 'error');
                 }
               }}
             >
-              Run Reconciliation Check
+              Check all wallets
             </Button>
           </div>
-          <Table
-            loading={exQuery.isLoading}
-            rows={exQuery.data ?? []}
-            emptyText="No reconciliation exceptions — wallets match journal sums."
-            columns={[
-              { key: 'chk', header: 'Check', render: (e) => e.checkType },
-              { key: 'diff', header: 'Difference (minor)', render: (e) => e.differenceMinor },
-              { key: 'status', header: 'Status', render: (e) => <Badge tone={e.status === 'RESOLVED' ? 'success' : 'danger'}>{e.status}</Badge> },
-            ]}
-          />
+          {exQuery.isError ? (
+            <ErrorState message="Could not load wallet checks." onRetry={() => void exQuery.refetch()} />
+          ) : (
+            <Table
+              loading={exQuery.isLoading}
+              rows={exQuery.data ?? []}
+              emptyText="All wallets match your books."
+              columns={[
+                { key: 'chk', header: 'Check', render: (e) => sourceLabel(e.checkType) },
+                { key: 'diff', header: 'Difference', render: (e) => <strong>{formatMinor(e.differenceMinor, currency)}</strong> },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  render: (e) => (
+                    <Badge tone={e.status === 'RESOLVED' ? 'success' : 'danger'}>
+                      {e.status === 'RESOLVED' ? 'Resolved' : 'Open'}
+                    </Badge>
+                  ),
+                },
+              ]}
+            />
+          )}
         </div>
       ) : null}
     </div>

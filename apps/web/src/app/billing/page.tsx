@@ -2,10 +2,11 @@
 
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, ErrorState, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
-import { t } from '@/lib/i18n';
+import { bigIntOrZero, formatMinor } from '@/lib/money';
+import { useTenantCurrency } from '@/lib/useTenantCurrency';
 
 interface Trio {
   collectedMinor: string;
@@ -34,6 +35,29 @@ interface NoticeRow {
   status: string;
 }
 
+function docTypeLabel(t: string) {
+  if (t === 'INVOICE') return 'Bill';
+  if (t === 'CREDIT_NOTE') return 'Credit Note';
+  return t.replace(/_/g, ' ');
+}
+
+function billStatusMeta(status: string): { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral' } {
+  if (status === 'PAID') return { label: 'Paid', tone: 'success' };
+  if (status === 'PARTIALLY_PAID') return { label: 'Partly paid', tone: 'warning' };
+  if (status === 'ISSUED') return { label: 'Unpaid', tone: 'warning' };
+  if (status === 'DRAFT') return { label: 'Draft', tone: 'neutral' };
+  if (status === 'WRITTEN_OFF') return { label: 'Written off', tone: 'danger' };
+  if (status === 'VOID') return { label: 'Cancelled', tone: 'neutral' };
+  return { label: status, tone: 'info' };
+}
+
+function noticeStatusMeta(status: string): { label: string; tone: 'success' | 'warning' | 'neutral' | 'info' } {
+  if (status === 'CONVERTED') return { label: 'Billed', tone: 'success' };
+  if (status === 'VOIDED' || status === 'VOID') return { label: 'Cancelled', tone: 'neutral' };
+  if (status === 'SENT' || status === 'NOTIFIED') return { label: 'Sent', tone: 'info' };
+  return { label: 'Planned', tone: 'warning' };
+}
+
 function BillingContent({
   canCreate,
   canIssue,
@@ -45,6 +69,7 @@ function BillingContent({
 }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const { currency } = useTenantCurrency();
   const [tab, setTab] = React.useState('invoices');
 
   const trioQuery = useQuery({
@@ -62,22 +87,36 @@ function BillingContent({
   });
 
   const trio = trioQuery.data;
+  const awaiting = bigIntOrZero(trio?.awaitingCollectionMinor);
+  const profit = bigIntOrZero(trio?.profitMinor);
 
   return (
     <div>
-      <h1 style={{ margin: '0 0 14px', fontSize: 22 }}>{t.billing.title}</h1>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 16 }}>
+      <div style={{ marginBottom: 20 }}>
+        <h1 style={{ margin: 0 }}>Bills</h1>
+        <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+          Track customer bills, trust balances, credit notes, and upcoming renewal reminders.
+        </p>
+      </div>
+
+      <div className="isp-grid" style={{ marginBottom: 20 }}>
         <Card>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>Collected (cash)</div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>{trio?.collectedMinor ?? '0'}</div>
+          <div className="isp-detail-label">Collected cash</div>
+          <div className="isp-kpi-value" style={{ color: 'var(--isp-success)' }}>
+            {formatMinor(trio?.collectedMinor ?? '0', currency)}
+          </div>
         </Card>
         <Card>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>Awaiting Collection</div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>{trio?.awaitingCollectionMinor ?? '0'}</div>
+          <div className="isp-detail-label">Waiting to collect</div>
+          <div className="isp-kpi-value" style={{ color: awaiting > 0n ? 'var(--isp-warning)' : undefined }}>
+            {formatMinor(awaiting, currency)}
+          </div>
         </Card>
         <Card>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>Profit (cash basis)</div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>{trio?.profitMinor ?? '0'}</div>
+          <div className="isp-detail-label">Net profit</div>
+          <div className="isp-kpi-value" style={{ color: profit >= 0n ? 'var(--isp-text)' : 'var(--isp-danger)' }}>
+            {formatMinor(profit, currency)}
+          </div>
         </Card>
       </div>
 
@@ -85,59 +124,81 @@ function BillingContent({
         activeId={tab}
         onChange={setTab}
         items={[
-          { id: 'invoices', label: 'Invoices & Credit Notes' },
-          { id: 'notices', label: 'Renewal Notices (Pro Forma)' },
+          { id: 'invoices', label: 'Bills & credit notes' },
+          { id: 'notices', label: 'Upcoming reminders' },
         ]}
       />
 
       {tab === 'invoices' ? (
-        <Table
-          loading={invQuery.isLoading}
-          rows={invQuery.data ?? []}
-          emptyText="No invoices yet."
-          columns={[
-            { key: 'num', header: 'Number', render: (i) => <strong>{i.invoiceNumber}</strong> },
-            { key: 'type', header: 'Type', render: (i) => i.docType },
-            { key: 'arising', header: 'Arising', render: (i) => i.arising },
-            {
-              key: 'status',
-              header: 'Status',
-              render: (i) => (
-                <Badge tone={i.status === 'PAID' ? 'success' : i.status === 'WRITTEN_OFF' ? 'danger' : 'info'}>
-                  {i.status}
-                </Badge>
-              ),
-            },
-            { key: 'total', header: 'Total (minor)', render: (i) => `${i.currency} ${i.totalAmountMinor}` },
-            { key: 'out', header: 'Outstanding', render: (i) => i.outstandingMinor },
-            { key: 'due', header: 'Due', render: (i) => i.dueDate },
-            {
-              key: 'act',
-              header: '',
-              render: (i) =>
-                canIssue && i.status === 'DRAFT' ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={async () => {
-                      try {
-                        await api.post(`/billing/invoices/${i.id}/issue`);
-                        await qc.invalidateQueries({ queryKey: ['billing'] });
-                        toast.push('Invoice issued and posted to ledger.', 'success');
-                      } catch (err) {
-                        toast.push(err instanceof Error ? err.message : 'Failed to issue invoice', 'error');
-                      }
-                    }}
-                  >
-                    Issue
-                  </Button>
-                ) : null,
-            },
-          ]}
-        />
+        invQuery.isError ? (
+          <ErrorState message="Could not load bills." onRetry={() => void invQuery.refetch()} />
+        ) : (
+          <Table
+            loading={invQuery.isLoading}
+            rows={invQuery.data ?? []}
+            emptyText="No bills yet."
+            columns={[
+              { key: 'num', header: 'Bill #', render: (i) => <strong>{i.invoiceNumber}</strong> },
+              {
+                key: 'type',
+                header: 'Type',
+                render: (i) => (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span>{docTypeLabel(i.docType)}</span>
+                    {i.arising === 'TRUST_ACTIVATION' ? <Badge tone="info">Trust</Badge> : null}
+                  </div>
+                ),
+              },
+              {
+                key: 'status',
+                header: 'Status',
+                render: (i) => {
+                  const meta = billStatusMeta(i.status);
+                  return <Badge tone={meta.tone}>{meta.label}</Badge>;
+                },
+              },
+              { key: 'total', header: 'Total', render: (i) => formatMinor(i.totalAmountMinor, i.currency) },
+              {
+                key: 'out',
+                header: 'Still owed',
+                render: (i) => {
+                  const out = bigIntOrZero(i.outstandingMinor);
+                  return (
+                    <strong style={{ color: out > 0n ? 'var(--isp-danger)' : 'var(--isp-muted)' }}>
+                      {out > 0n ? formatMinor(out, i.currency) : '—'}
+                    </strong>
+                  );
+                },
+              },
+              { key: 'due', header: 'Due date', render: (i) => new Date(i.dueDate).toLocaleDateString() },
+              {
+                key: 'act',
+                header: '',
+                render: (i) =>
+                  canIssue && i.status === 'DRAFT' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await api.post(`/billing/invoices/${i.id}/issue`);
+                          await qc.invalidateQueries({ queryKey: ['billing'] });
+                          toast.push('Bill sent.', 'success');
+                        } catch (err) {
+                          toast.push(err instanceof Error ? err.message : 'Could not send bill.', 'error');
+                        }
+                      }}
+                    >
+                      Send bill
+                    </Button>
+                  ) : null,
+              },
+            ]}
+          />
+        )
       ) : (
         <div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
             {canCreate ? (
               <Button
                 type="button"
@@ -149,15 +210,15 @@ function BillingContent({
                     ).data;
                     await qc.invalidateQueries({ queryKey: ['billing', 'notices'] });
                     toast.push(
-                      `Notices generated: ${res.created} created, ${res.skipped} skipped (zero ledger impact).`,
+                      `Created ${res.created} reminder(s), skipped ${res.skipped}.`,
                       'success',
                     );
                   } catch (err) {
-                    toast.push(err instanceof Error ? err.message : 'Notice generation failed', 'error');
+                    toast.push(err instanceof Error ? err.message : 'Could not create reminders.', 'error');
                   }
                 }}
               >
-                Generate Day-7 Notices
+                Create upcoming reminders
               </Button>
             ) : null}
             {canVoid ? (
@@ -166,31 +227,38 @@ function BillingContent({
                 size="sm"
                 variant="secondary"
                 onClick={async () => {
-                  if (!window.confirm('Void all eligible expired pro-forma renewal notices?')) return;
+                  if (!window.confirm('Cancel all expired unpaid reminders?')) return;
                   try {
                     const res = (
                       await api.post<{ data: { voidedCount: number } }>('/billing/notices/void-sweep', {})
                     ).data;
                     await qc.invalidateQueries({ queryKey: ['billing', 'notices'] });
-                    toast.push(`Void sweep completed: ${res.voidedCount} notice(s) voided.`, 'info');
+                    toast.push(`Cancelled ${res.voidedCount} expired reminder(s).`, 'info');
                   } catch (err) {
-                    toast.push(err instanceof Error ? err.message : 'Void sweep failed', 'error');
+                    toast.push(err instanceof Error ? err.message : 'Could not cancel reminders.', 'error');
                   }
                 }}
               >
-                Month-End Void Sweep
+                Clear expired reminders
               </Button>
             ) : null}
           </div>
           <Table
             loading={noticesQuery.isLoading}
             rows={noticesQuery.data ?? []}
-            emptyText="No pro-forma renewal notices yet."
+            emptyText="No upcoming reminders yet."
             columns={[
-              { key: 'period', header: 'Target Period', render: (n) => n.targetPeriodKey },
-              { key: 'due', header: 'Due Date', render: (n) => n.dueDate },
-              { key: 'amt', header: 'Suggested (minor)', render: (n) => `${n.currency} ${n.suggestedAmountMinor}` },
-              { key: 'status', header: 'Status', render: (n) => <Badge tone="info">{n.status}</Badge> },
+              { key: 'period', header: 'Period', render: (n) => n.targetPeriodKey },
+              { key: 'due', header: 'Due date', render: (n) => new Date(n.dueDate).toLocaleDateString() },
+              { key: 'amt', header: 'Amount', render: (n) => formatMinor(n.suggestedAmountMinor, n.currency) },
+              {
+                key: 'status',
+                header: 'Status',
+                render: (n) => {
+                  const meta = noticeStatusMeta(n.status);
+                  return <Badge tone={meta.tone}>{meta.label}</Badge>;
+                },
+              },
             ]}
           />
         </div>
