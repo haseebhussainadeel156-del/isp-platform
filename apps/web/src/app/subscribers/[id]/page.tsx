@@ -1043,7 +1043,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                 </Card>
               ))}
             </div>
-          )} ) : null}
+          )) : null}
 
           </section>
 
@@ -1112,7 +1112,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                   />
                 </div>
               </div>
-            )} ) : null}
+            )) : null}
           </section>
 
           {/* 3. Notes & Documents */}
