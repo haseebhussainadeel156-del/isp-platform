@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, ErrorState, Input, Modal, Select, Table, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
@@ -47,6 +48,7 @@ function StaffContent({
   const [email, setEmail] = React.useState('');
   const [name, setName] = React.useState('');
   const [password, setPassword] = React.useState('');
+  const [branchId, setBranchId] = React.useState('');
   const [templateCode, setTemplateCode] = React.useState('');
   // Everyone except the ISP Owner starts from 0 permissions by default.
   const [selectedPerms, setSelectedPerms] = React.useState<string[]>([]);
@@ -72,6 +74,12 @@ function StaffContent({
     enabled: inviteOpen,
   });
 
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'for-staff'],
+    queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/branches')).data,
+    enabled: inviteOpen,
+  });
+
   function applyTemplate(code: string) {
     setTemplateCode(code);
     if (!code) {
@@ -89,6 +97,7 @@ function StaffContent({
         email,
         name,
         ...(password.trim() ? { password: password.trim() } : {}),
+        ...(branchId ? { branchId } : {}),
         permissions: selectedPerms,
       };
       const res = await api.post<{ data: { email: string; status: string; inviteUrl: string | null } }>(
@@ -99,6 +108,7 @@ function StaffContent({
       setEmail('');
       setName('');
       setPassword('');
+      setBranchId('');
       setTemplateCode('');
       setSelectedPerms([]);
       await qc.invalidateQueries({ queryKey: ['staff'] });
@@ -145,19 +155,25 @@ function StaffContent({
             New staff and partner logins start with zero permissions. Turn on View for each section you want them to see, then pick actions.
           </p>
         </div>
-        {canInvite ? (
-          <Button
-            type="button"
-            onClick={() => {
-              setCreatedStaff(null);
-              setTemplateCode('');
-              setSelectedPerms([]);
-              setInviteOpen(true);
-            }}
-          >
-            {t.staff.invite}
-          </Button>
-        ) : null}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Link href="/roles">
+            <Button type="button" variant="secondary">Role templates</Button>
+          </Link>
+          {canInvite ? (
+            <Button
+              type="button"
+              onClick={() => {
+                setCreatedStaff(null);
+                setTemplateCode('');
+                setBranchId('');
+                setSelectedPerms([]);
+                setInviteOpen(true);
+              }}
+            >
+              {t.staff.invite}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {staffQuery.isError ? (
@@ -257,20 +273,32 @@ function StaffContent({
               <Input label="Name *" required value={name} onChange={(e) => setName(e.target.value)} />
               <Input label="Email *" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
               <Input
-                label="Password (optional — leave blank for invite link)"
+                label="Password (optional)"
                 type="password"
                 minLength={10}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
               <Select
-                label="Start from (default: No Access)"
+                label="Branch (optional)"
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+                options={[
+                  { value: '', label: 'All branches' },
+                  ...(branchesQuery.data ?? []).map((b) => ({
+                    value: b.id,
+                    label: `${b.name} (${b.code})`,
+                  })),
+                ]}
+              />
+              <Select
+                label="Start from"
                 value={templateCode}
                 onChange={(e) => applyTemplate(e.target.value)}
                 options={[
-                  { value: '', label: 'Zero permissions (start empty)' },
+                  { value: '', label: 'Zero permissions' },
                   ...(templatesQuery.data ?? [])
                     .filter((tpl) => tpl.code !== 'isp_owner')
                     .map((tpl) => ({

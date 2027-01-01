@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, ErrorState, Input, LoadingState, Select, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
@@ -147,7 +148,25 @@ function SettingsContent({
 
   return (
     <div>
-      <h1 style={{ margin: '0 0 14px', fontSize: 22 }}>{t.settings.title}</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+        <div>
+          <h1 style={{ margin: 0 }}>{t.settings.title}</h1>
+          <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+            Manage currency, billing rules, tax, branches, areas, and activity history.
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Link href="/branches">
+            <Button type="button" size="sm" variant="secondary">Branches</Button>
+          </Link>
+          <Link href="/areas">
+            <Button type="button" size="sm" variant="secondary">Areas</Button>
+          </Link>
+          <Link href="/audit">
+            <Button type="button" size="sm" variant="secondary">Activity Log</Button>
+          </Link>
+        </div>
+      </div>
       <Tabs
         activeId={tab}
         onChange={setTab}

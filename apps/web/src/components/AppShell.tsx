@@ -41,6 +41,7 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   const [switchTenantId, setSwitchTenantId] = React.useState('');
   const [switchReason, setSwitchReason] = React.useState('');
   const [partnersExpanded, setPartnersExpanded] = React.useState(false);
+  const [topSearch, setTopSearch] = React.useState('');
 
   React.useEffect(() => {
     if (pathname === '/partners' || pathname.startsWith('/partners/')) {
@@ -89,7 +90,6 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
       items: [
         { href: '/dashboard', label: t.nav.dashboard, show: true },
         { href: '/platform', label: t.nav.platform, show: me.context.isPlatformOwner },
-        { href: '/search', label: t.nav.search, show: inTenant && perms.has('subscriber.subscriber.read') },
       ],
     },
     {
@@ -98,12 +98,6 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
         { href: '/subscribers', label: 'Customers', show: inTenant && perms.has('subscriber.subscriber.read') },
         { href: '/packages', label: t.nav.packages, show: inTenant && perms.has('catalog.package.read') },
         { href: '/policies', label: t.nav.policies, show: inTenant && perms.has('catalog.policy.read') },
-        { href: '/bulk-jobs', label: t.nav.bulkJobs, show: inTenant && perms.has('subscriber.subscriber.read') },
-        {
-          href: '/imports',
-          label: 'Import & Export',
-          show: inTenant && (perms.has('subscriber.subscriber.import') || perms.has('subscriber.subscriber.export')),
-        },
       ],
     },
     {
@@ -114,7 +108,6 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
           label: t.nav.partners,
           show: inTenant && perms.has('partner.partner.read'),
           children: [
-            { href: '/partners', label: 'Overview' },
             { href: '/partners/franchises', label: 'Franchises' },
             { href: '/partners/dealers', label: 'Dealers' },
             { href: '/partners/sub-dealers', label: 'Sub-Dealers' },
@@ -134,12 +127,8 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
     {
       title: 'Admin',
       items: [
-        { href: '/branches', label: t.nav.branches, show: inTenant && perms.has('organization.branch.read') },
-        { href: '/areas', label: t.nav.areas, show: inTenant && perms.has('organization.area.read') },
         { href: '/staff', label: t.nav.staff, show: inTenant && perms.has('identity.user.read') },
-        { href: '/roles', label: t.nav.roles, show: inTenant && perms.has('identity.role.read') },
         { href: '/settings', label: t.nav.settings, show: inTenant && perms.has('system.settings.read') },
-        { href: '/audit', label: 'Activity Log', show: inTenant && perms.has('system.audit.read') },
       ],
     },
   ];
@@ -265,11 +254,33 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
         ) : null}
 
         <header className="isp-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: '1 1 auto' }}>
             <Badge tone={inTenant ? 'info' : 'warning'}>
               {inTenant ? (me.context.tenantSlug ?? 'Workspace') : 'Platform'}
             </Badge>
             {me.context.branchId ? <Badge tone="neutral">Branch</Badge> : null}
+            {inTenant && perms.has('subscriber.subscriber.read') ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = topSearch.trim();
+                  router.push(q ? `/search?q=${encodeURIComponent(q)}` : '/search');
+                }}
+                style={{ flex: '0 1 280px', minWidth: 160 }}
+              >
+                <input
+                  type="search"
+                  aria-label="Search customers, packages, partners"
+                  placeholder="Search…"
+                  value={topSearch}
+                  onChange={(e) => setTopSearch(e.target.value)}
+                  className="isp-input"
+                  style={{ padding: '6px 11px', fontSize: 13 }}
+                />
+              </form>
+            ) : null}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             <span
               style={{
                 color: 'var(--isp-muted)',
@@ -281,8 +292,6 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
             >
               {me.user.email}
             </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {me.context.isPlatformOwner ? (
               <Button
                 type="button"

@@ -198,11 +198,19 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
             Manage customers, assign packages, activate plans, and track payments.
           </p>
         </div>
-        {canCreate ? (
-          <Button type="button" onClick={() => setOpen(true)}>
-            + Add customer
-          </Button>
-        ) : null}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Link href="/bulk-jobs">
+            <Button type="button" variant="secondary">Bulk actions</Button>
+          </Link>
+          <Link href="/imports">
+            <Button type="button" variant="secondary">Import / Export</Button>
+          </Link>
+          {canCreate ? (
+            <Button type="button" onClick={() => setOpen(true)}>
+              + Add customer
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <Card>
