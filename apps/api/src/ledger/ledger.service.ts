@@ -58,6 +58,7 @@ export const resolveExceptionSchema = z.object({
 
 export interface PostJournalTxInput {
   tenantId: string;
+  branchId?: string | null;
   postingDate: Date;
   sourceType: string;
   sourceId?: string | null;
@@ -166,6 +167,7 @@ export class LedgerService {
     const entry = await tx.journalEntry.create({
       data: {
         tenantId: input.tenantId,
+        branchId: input.branchId ?? null,
         entryNumber,
         postingDate: input.postingDate,
         fiscalPeriodId: period.id,
@@ -350,10 +352,21 @@ export class LedgerService {
 
   // --- Journals API ---
 
-  async listJournals(auth: AuthContext, limit = 50) {
+  private resolveBranchScope(auth: AuthContext, requestedBranchId?: string): string | undefined {
+    if (auth.branchId) {
+      if (requestedBranchId && requestedBranchId !== auth.branchId) {
+        throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'You can only view ledger records for your own branch.');
+      }
+      return auth.branchId;
+    }
+    return requestedBranchId;
+  }
+
+  async listJournals(auth: AuthContext, limit = 50, branchId?: string) {
+    const scopeBranchId = this.resolveBranchScope(auth, branchId);
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const entries = await tx.journalEntry.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: { tenantId: auth.tenantId!, ...(scopeBranchId ? { branchId: scopeBranchId } : {}) },
         include: { lines: { include: { account: { select: { code: true, name: true, accountType: true } } } } },
         orderBy: [{ createdAt: 'desc' }],
         take: Math.min(Math.max(1, limit), 200),
@@ -365,7 +378,7 @@ export class LedgerService {
   async getJournal(auth: AuthContext, id: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const entry = await tx.journalEntry.findFirst({
-        where: { id, tenantId: auth.tenantId! },
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
         include: { lines: { include: { account: { select: { code: true, name: true, accountType: true } } } } },
       });
       if (!entry) throw Errors.notFound('JOURNAL_NOT_FOUND', 'Journal entry not found.');
@@ -377,6 +390,7 @@ export class LedgerService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const result = await this.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(`${input.postingDate}T00:00:00.000Z`),
         sourceType: input.sourceType,
         sourceId: input.sourceId ?? null,
@@ -389,6 +403,7 @@ export class LedgerService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
+        branchId: result.entry.branchId,
         actorType: 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
@@ -436,6 +451,7 @@ export class LedgerService {
     );
     const { entry: reversal } = await this.postJournalTx(tx, {
       tenantId,
+      branchId: original.branchId,
       postingDate: new Date(),
       sourceType: 'REVERSAL',
       sourceId: original.id,
@@ -453,9 +469,17 @@ export class LedgerService {
 
   async reverseJournal(auth: AuthContext, id: string, reason: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
+      if (auth.branchId) {
+        const target = await tx.journalEntry.findFirst({
+          where: { id, tenantId: auth.tenantId!, branchId: auth.branchId },
+          select: { id: true },
+        });
+        if (!target) throw Errors.notFound('JOURNAL_NOT_FOUND', 'Journal entry not found.');
+      }
       const rev = await this.reverseJournalTx(tx, auth.tenantId!, id, reason, auth.userId);
       await writeAudit(tx, {
         tenantId: auth.tenantId,
+        branchId: rev.branchId,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
@@ -473,10 +497,14 @@ export class LedgerService {
 
   // --- Stage K: Financial Reports & Reconciliation ---
 
-  async trialBalance(auth: AuthContext) {
+  async trialBalance(auth: AuthContext, branchId?: string) {
+    const scopeBranchId = this.resolveBranchScope(auth, branchId);
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const lines = await tx.journalLine.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: {
+          tenantId: auth.tenantId!,
+          ...(scopeBranchId ? { journalEntry: { branchId: scopeBranchId } } : {}),
+        },
         include: { account: true },
       });
       const map = new Map<string, { code: string; name: string; accountType: string; debit: bigint; credit: bigint }>();
@@ -518,8 +546,9 @@ export class LedgerService {
     });
   }
 
-  async profitAndLoss(auth: AuthContext) {
-    const tb = (await this.trialBalance(auth)).data;
+  async profitAndLoss(auth: AuthContext, branchId?: string) {
+    const scopeBranchId = this.resolveBranchScope(auth, branchId);
+    const tb = (await this.trialBalance(auth, scopeBranchId)).data;
     let revenue = 0n;
     let expenses = 0n;
     let contra = 0n;
@@ -532,8 +561,21 @@ export class LedgerService {
     }
     // Report cash-collected basis alongside GL accrual figures until full cash-basis subledger recognition lands.
     const cashPayments = await this.db.withTenant(auth.tenantId!, async (tx) => {
+      let branchJournalIds: string[] | undefined;
+      if (scopeBranchId) {
+        const branchEntries = await tx.journalEntry.findMany({
+          where: { tenantId: auth.tenantId!, branchId: scopeBranchId },
+          select: { id: true },
+        });
+        branchJournalIds = branchEntries.map((e) => e.id);
+        if (branchJournalIds.length === 0) return 0n;
+      }
       const agg = await tx.payment.aggregate({
-        where: { tenantId: auth.tenantId!, status: 'SUCCEEDED' },
+        where: {
+          tenantId: auth.tenantId!,
+          status: 'SUCCEEDED',
+          ...(branchJournalIds ? { postedJournalId: { in: branchJournalIds } } : {}),
+        },
         _sum: { amountMinor: true },
       });
       return agg._sum.amountMinor ?? 0n;
@@ -553,8 +595,9 @@ export class LedgerService {
     };
   }
 
-  async balanceSheet(auth: AuthContext) {
-    const tb = (await this.trialBalance(auth)).data;
+  async balanceSheet(auth: AuthContext, branchId?: string) {
+    const scopeBranchId = this.resolveBranchScope(auth, branchId);
+    const tb = (await this.trialBalance(auth, scopeBranchId)).data;
     let assets = 0n;
     let liabilities = 0n;
     let equity = 0n;
@@ -763,6 +806,7 @@ export class LedgerService {
 
   private serializeEntry(e: {
     id: string;
+    branchId: string | null;
     entryNumber: string;
     postingDate: Date;
     sourceType: string;
@@ -787,6 +831,7 @@ export class LedgerService {
   }) {
     return {
       id: e.id,
+      branchId: e.branchId,
       entryNumber: e.entryNumber,
       postingDate: e.postingDate.toISOString().slice(0, 10),
       sourceType: e.sourceType,

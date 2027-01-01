@@ -9,6 +9,7 @@ import {
   createPartnerSchema,
   partnerControlsSchema,
   reassignParentSchema,
+  setPartnerAreasSchema,
   updatePartnerAssignmentSchema,
   updatePartnerSchema,
   updatePartnerTaxConfigSchema,
@@ -170,5 +171,23 @@ export class PartnersController {
   @ApiOperation({ summary: 'Clear per-partner tax override and revert to inheriting tenant default' })
   clearTaxConfig(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.partners.clearTaxConfig(auth, id);
+  }
+
+  @Get(':id/areas')
+  @RequirePermission('partner.partner.read')
+  @ApiOperation({ summary: 'List areas assigned to a partner (unique per tier)' })
+  getAreas(@CurrentAuth() auth: AuthContext, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.partners.getAreas(auth, id);
+  }
+
+  @Put(':id/areas')
+  @RequirePermission('partner.partner.update')
+  @ApiOperation({ summary: 'Replace areas assigned to a partner (enforces branch + same-chain + per-tier uniqueness)' })
+  setAreas(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.partners.setAreas(auth, id, parseWith(setPartnerAreasSchema, body));
   }
 }

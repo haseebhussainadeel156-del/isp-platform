@@ -9,6 +9,7 @@ import { parseWith } from '../common/zod';
 import { DatabaseService } from '../database/database.module';
 
 const auditQuerySchema = listQuerySchema.extend({
+  branchId: z.string().uuid().optional(),
   action: z.string().trim().min(1).max(100).optional(),
   outcome: z.enum(['SUCCESS', 'DENIED']).optional(),
   correlationId: z.string().trim().min(1).max(120).optional(),
@@ -29,10 +30,14 @@ export class AuditController {
   async list(@CurrentAuth() auth: AuthContext, @Query() rawQuery: Record<string, unknown>) {
     const query = parseWith(auditQuerySchema, rawQuery ?? {});
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
+    if (auth.branchId && query.branchId && query.branchId !== auth.branchId) {
+      throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'You can only view activity logs for your own branch.');
+    }
+    const branchScopeId = auth.branchId ?? query.branchId;
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       if (cursorId) {
         const anchor = await tx.auditEvent.findFirst({
-          where: { id: cursorId, tenantId: auth.tenantId! },
+          where: { id: cursorId, tenantId: auth.tenantId!, ...(branchScopeId ? { branchId: branchScopeId } : {}) },
           select: { id: true },
         });
         if (!anchor)
@@ -41,6 +46,7 @@ export class AuditController {
       const rows = await tx.auditEvent.findMany({
         where: {
           tenantId: auth.tenantId!,
+          ...(branchScopeId ? { branchId: branchScopeId } : {}),
           ...(query.action ? { action: query.action } : {}),
           ...(query.outcome ? { outcome: query.outcome } : {}),
           ...(query.correlationId ? { correlationId: query.correlationId } : {}),
@@ -56,6 +62,7 @@ export class AuditController {
         rows.map((e) => ({
           id: e.id,
           createdAt: e.createdAt.toISOString(),
+          branchId: e.branchId,
           actorType: e.actorType,
           actorUserId: e.actorUserId,
           actorMembershipId: e.actorMembershipId,

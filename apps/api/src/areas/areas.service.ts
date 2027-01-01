@@ -16,6 +16,7 @@ export const createAreaSchema = z.object({
     .string()
     .trim()
     .regex(/^[A-Za-z0-9_-]{2,24}$/, 'Use 2-24 letters, digits, hyphen, or underscore.'),
+  branchId: z.string().uuid().optional(),
   parentId: z.string().uuid().nullable().optional(),
   areaType: areaTypeSchema.default('ZONE'),
   sortOrder: z.number().int().min(0).max(10000).default(0),
@@ -26,6 +27,7 @@ export const createAreaSchema = z.object({
 export const updateAreaSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
+    branchId: z.string().uuid().optional(),
     parentId: z.string().uuid().nullable().optional(),
     areaType: areaTypeSchema.optional(),
     sortOrder: z.number().int().min(0).max(10000).optional(),
@@ -59,6 +61,7 @@ export const setStaffAreaScopesSchema = z.object({
 
 interface AreaRow {
   id: string;
+  branchId: string | null;
   parentId: string | null;
   name: string;
   code: string;
@@ -74,6 +77,7 @@ interface AreaRow {
 function toArea(row: AreaRow) {
   return {
     id: row.id,
+    branchId: row.branchId,
     parentId: row.parentId,
     name: row.name,
     code: row.code,
@@ -91,20 +95,30 @@ function toArea(row: AreaRow) {
 export class AreasService {
   constructor(private readonly db: DatabaseService) {}
 
-  async list(auth: AuthContext) {
+  private branchFilter(auth: AuthContext, requestedBranchId?: string) {
+    if (auth.branchId) {
+      if (requestedBranchId && requestedBranchId !== auth.branchId) {
+        throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'You can only view areas in your own branch.');
+      }
+      return { branchId: auth.branchId };
+    }
+    return requestedBranchId ? { branchId: requestedBranchId } : {};
+  }
+
+  async list(auth: AuthContext, branchId?: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const rows = await tx.area.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: { tenantId: auth.tenantId!, ...this.branchFilter(auth, branchId) },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       });
       return { data: rows.map(toArea) };
     });
   }
 
-  async tree(auth: AuthContext) {
+  async tree(auth: AuthContext, branchId?: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const rows = await tx.area.findMany({
-        where: { tenantId: auth.tenantId! },
+        where: { tenantId: auth.tenantId!, ...this.branchFilter(auth, branchId) },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       });
       return { data: buildAreaTree(rows.map(toArea)) };
@@ -114,15 +128,48 @@ export class AreasService {
   async create(auth: AuthContext, input: z.infer<typeof createAreaSchema>) {
     try {
       const created = await this.db.withTenant(auth.tenantId!, async (tx) => {
+        let resolvedBranchId: string;
+        if (auth.branchId) {
+          if (input.branchId && input.branchId !== auth.branchId) {
+            throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'You can only create areas inside your own branch.');
+          }
+          resolvedBranchId = auth.branchId;
+        } else if (input.branchId) {
+          const branch = await tx.branch.findFirst({
+            where: { id: input.branchId, tenantId: auth.tenantId! },
+            select: { id: true },
+          });
+          if (!branch) throw Errors.badRequest('BRANCH_NOT_FOUND', 'The selected branch does not exist.');
+          resolvedBranchId = branch.id;
+        } else {
+          // Fall back to HQ (or oldest branch) when a caller omits branchId
+          const defaultBranch =
+            (await tx.branch.findFirst({
+              where: { tenantId: auth.tenantId!, code: 'HQ' },
+              select: { id: true },
+            })) ??
+            (await tx.branch.findFirst({
+              where: { tenantId: auth.tenantId! },
+              orderBy: { createdAt: 'asc' },
+              select: { id: true },
+            }));
+          if (!defaultBranch) throw Errors.badRequest('BRANCH_REQUIRED', 'Choose a branch for this area.');
+          resolvedBranchId = defaultBranch.id;
+        }
+
         if (input.parentId) {
           const parent = await tx.area.findFirst({ where: { id: input.parentId, tenantId: auth.tenantId! } });
           if (!parent) {
             throw Errors.badRequest('AREA_PARENT_NOT_FOUND', 'The selected parent area does not exist in this workspace.');
           }
+          if (parent.branchId && parent.branchId !== resolvedBranchId) {
+            throw Errors.conflict('AREA_BRANCH_MISMATCH', 'A child area must belong to the same branch as its parent area.');
+          }
         }
         const area = await tx.area.create({
           data: {
             tenantId: auth.tenantId!,
+            branchId: resolvedBranchId,
             parentId: input.parentId ?? null,
             name: input.name,
             code: input.code.toUpperCase(),
@@ -134,6 +181,7 @@ export class AreasService {
         });
         await writeAudit(tx, {
           tenantId: auth.tenantId,
+          branchId: resolvedBranchId,
           actorType: 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
@@ -146,6 +194,7 @@ export class AreasService {
           metadata: {
             name: area.name,
             code: area.code,
+            branchId: area.branchId,
             areaType: area.areaType,
             parentId: area.parentId,
           },
@@ -163,17 +212,35 @@ export class AreasService {
 
   async update(auth: AuthContext, id: string, input: z.infer<typeof updateAreaSchema>) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
-      const before = await tx.area.findFirst({ where: { id, tenantId: auth.tenantId! } });
+      const before = await tx.area.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+      });
       if (!before) throw Errors.notFound('AREA_NOT_FOUND', 'Area not found.');
+
+      let nextBranchId = before.branchId;
+      if (input.branchId !== undefined && input.branchId !== before.branchId) {
+        if (auth.branchId) {
+          throw Errors.forbidden('BRANCH_SCOPE_EXCEEDED', 'You cannot move an area to another branch.');
+        }
+        const branch = await tx.branch.findFirst({
+          where: { id: input.branchId, tenantId: auth.tenantId! },
+          select: { id: true },
+        });
+        if (!branch) throw Errors.badRequest('BRANCH_NOT_FOUND', 'The selected branch does not exist.');
+        nextBranchId = branch.id;
+      }
 
       if (input.parentId !== undefined && input.parentId !== before.parentId) {
         if (input.parentId !== null) {
           const targetParent = await tx.area.findFirst({
             where: { id: input.parentId, tenantId: auth.tenantId! },
-            select: { id: true },
+            select: { id: true, branchId: true },
           });
           if (!targetParent) {
             throw Errors.badRequest('AREA_PARENT_NOT_FOUND', 'The selected parent area does not exist in this workspace.');
+          }
+          if (targetParent.branchId && nextBranchId && targetParent.branchId !== nextBranchId) {
+            throw Errors.conflict('AREA_BRANCH_MISMATCH', 'A child area must belong to the same branch as its parent area.');
           }
         }
         const all = await tx.area.findMany({
@@ -193,6 +260,7 @@ export class AreasService {
         where: { id: before.id },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.branchId !== undefined ? { branchId: nextBranchId } : {}),
           ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
           ...(input.areaType !== undefined ? { areaType: input.areaType } : {}),
           ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
@@ -203,6 +271,7 @@ export class AreasService {
       });
       await writeAudit(tx, {
         tenantId: auth.tenantId,
+        branchId: updated.branchId,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
@@ -215,6 +284,7 @@ export class AreasService {
         metadata: {
           before: {
             name: before.name,
+            branchId: before.branchId,
             parentId: before.parentId,
             areaType: before.areaType,
             sortOrder: before.sortOrder,
@@ -224,6 +294,7 @@ export class AreasService {
           },
           after: {
             name: updated.name,
+            branchId: updated.branchId,
             parentId: updated.parentId,
             areaType: updated.areaType,
             sortOrder: updated.sortOrder,
@@ -239,21 +310,26 @@ export class AreasService {
 
   async remove(auth: AuthContext, id: string) {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
-      const area = await tx.area.findFirst({ where: { id, tenantId: auth.tenantId! } });
+      const area = await tx.area.findFirst({
+        where: { id, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+      });
       if (!area) throw Errors.notFound('AREA_NOT_FOUND', 'Area not found.');
 
-      const [childCount, groupCount, staffScopeCount, packageRefCount, subscriberRefCount] = await Promise.all([
-        tx.area.count({ where: { tenantId: auth.tenantId!, parentId: id } }),
-        tx.areaGroupMember.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
-        tx.staffAreaScope.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
-        tx.packageVersion.count({ where: { tenantId: auth.tenantId!, eligibleAreaIds: { has: id } } }),
-        tx.subscriber.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
-      ]);
+      const [childCount, groupCount, staffScopeCount, partnerAreaCount, packageRefCount, subscriberRefCount] =
+        await Promise.all([
+          tx.area.count({ where: { tenantId: auth.tenantId!, parentId: id } }),
+          tx.areaGroupMember.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
+          tx.staffAreaScope.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
+          tx.partnerArea.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
+          tx.packageVersion.count({ where: { tenantId: auth.tenantId!, eligibleAreaIds: { has: id } } }),
+          tx.subscriber.count({ where: { tenantId: auth.tenantId!, areaId: id } }),
+        ]);
 
       const reasons: string[] = [];
       if (childCount > 0) reasons.push(`${childCount} child area(s)`);
       if (groupCount > 0) reasons.push(`${groupCount} area group link(s)`);
       if (staffScopeCount > 0) reasons.push(`${staffScopeCount} staff area scope(s)`);
+      if (partnerAreaCount > 0) reasons.push(`${partnerAreaCount} partner area assignment(s)`);
       if (packageRefCount > 0) reasons.push(`${packageRefCount} package version eligibility rule(s)`);
       if (subscriberRefCount > 0) reasons.push(`${subscriberRefCount} subscriber(s)`);
 

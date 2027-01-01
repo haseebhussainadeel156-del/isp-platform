@@ -89,6 +89,7 @@ model Tenant {
   importJobRows              ImportJobRow[]
   exportJobs                 ExportJob[]
   partners                   Partner[]
+  partnerAreas               PartnerArea[]
   partnerWallets             PartnerWallet[]
   walletJournalLines         WalletJournalLine[]
   savedViews                 SavedView[]
@@ -207,12 +208,21 @@ model Branch {
   tenantId  String       @map("tenant_id") @db.Uuid
   name      String
   code      String
+  phone     String?
+  city      String?
+  address   String?
+  notes     String?
   status    BranchStatus @default(ACTIVE)
   createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant      Tenant           @relation(fields: [tenantId], references: [id])
-  memberships UserMembership[]
+  tenant         Tenant           @relation(fields: [tenantId], references: [id])
+  memberships    UserMembership[]
+  areas          Area[]
+  partners       Partner[]
+  auditEvents    AuditEvent[]
+  files          FileObject[]
+  journalEntries JournalEntry[]
 
   @@unique([tenantId, code])
   @@index([tenantId])
@@ -322,6 +332,7 @@ model Setting {
 model AuditEvent {
   id                String       @id @default(uuid()) @db.Uuid
   tenantId          String?      @map("tenant_id") @db.Uuid
+  branchId          String?      @map("branch_id") @db.Uuid
   actorType         ActorType    @map("actor_type")
   actorUserId       String?      @map("actor_user_id") @db.Uuid
   actorMembershipId String?      @map("actor_membership_id") @db.Uuid
@@ -336,8 +347,10 @@ model AuditEvent {
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant Tenant? @relation(fields: [tenantId], references: [id])
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, createdAt(sort: Desc), id])
+  @@index([tenantId, branchId, createdAt(sort: Desc)])
   @@index([tenantId, action])
   @@map("audit_events")
 }
@@ -380,6 +393,7 @@ model InboxDeduplication {
 model FileObject {
   id               String     @id @default(uuid()) @db.Uuid
   tenantId         String     @map("tenant_id") @db.Uuid
+  branchId         String?    @map("branch_id") @db.Uuid
   uploadedByUserId String     @map("uploaded_by_user_id") @db.Uuid
   filename         String
   contentType      String     @map("content_type")
@@ -389,9 +403,11 @@ model FileObject {
   status           FileStatus @default(READY)
   createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id])
+  tenant Tenant  @relation(fields: [tenantId], references: [id])
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, createdAt])
+  @@index([tenantId, branchId, createdAt])
   @@map("file_objects")
 }
 
@@ -487,6 +503,7 @@ enum AllocationOverlapStrategy {
 model Area {
   id        String     @id @default(uuid()) @db.Uuid
   tenantId  String     @map("tenant_id") @db.Uuid
+  branchId  String?    @map("branch_id") @db.Uuid
   parentId  String?    @map("parent_id") @db.Uuid
   name      String
   code      String
@@ -499,13 +516,16 @@ model Area {
   updatedAt DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant       Tenant            @relation(fields: [tenantId], references: [id])
+  branch       Branch?           @relation(fields: [branchId], references: [id], onDelete: Restrict)
   parent       Area?             @relation("AreaHierarchy", fields: [parentId], references: [id], onDelete: Restrict)
   children     Area[]            @relation("AreaHierarchy")
   groupMembers AreaGroupMember[]
   staffScopes  StaffAreaScope[]
+  partnerAreas PartnerArea[]
 
   @@unique([tenantId, code])
   @@index([tenantId, parentId])
+  @@index([tenantId, branchId])
   @@map("areas")
 }
 
@@ -1298,15 +1318,38 @@ model Partner {
   createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant   Tenant         @relation(fields: [tenantId], references: [id])
-  parent   Partner?       @relation("PartnerHierarchy", fields: [parentPartnerId], references: [id], onDelete: Restrict)
-  children Partner[]      @relation("PartnerHierarchy")
-  wallet   PartnerWallet?
+  tenant       Tenant         @relation(fields: [tenantId], references: [id])
+  branch       Branch?        @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  parent       Partner?       @relation("PartnerHierarchy", fields: [parentPartnerId], references: [id], onDelete: Restrict)
+  children     Partner[]      @relation("PartnerHierarchy")
+  wallet       PartnerWallet?
+  partnerAreas PartnerArea[]
 
   @@unique([tenantId, code])
   @@index([tenantId, parentPartnerId])
   @@index([tenantId, tier])
+  @@index([tenantId, branchId])
   @@map("partners")
+}
+
+// Per-tier unique area assignment: Franchise, Dealer, and Sub-Dealer may share
+// the same area in one chain, but two partners at the same tier cannot share it.
+model PartnerArea {
+  tenantId    String      @map("tenant_id") @db.Uuid
+  partnerId   String      @map("partner_id") @db.Uuid
+  areaId      String      @map("area_id") @db.Uuid
+  partnerTier PartnerTier @map("partner_tier")
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  partner Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  area    Area    @relation(fields: [areaId], references: [id], onDelete: Restrict)
+
+  @@id([partnerId, areaId])
+  @@unique([tenantId, areaId, partnerTier])
+  @@index([tenantId])
+  @@index([tenantId, areaId])
+  @@map("partner_areas")
 }
 
 // G2 — Partner wallet shell (SCHEMA ONLY in Phase 2; ledger postings arrive in Phase 3)
@@ -1510,6 +1553,7 @@ model FiscalPeriod {
 model JournalEntry {
   id              String   @id @default(uuid()) @db.Uuid
   tenantId        String   @map("tenant_id") @db.Uuid
+  branchId        String?  @map("branch_id") @db.Uuid
   entryNumber     String   @map("entry_number")
   postingDate     DateTime @map("posting_date") @db.Date
   fiscalPeriodId  String   @map("fiscal_period_id") @db.Uuid
@@ -1525,12 +1569,14 @@ model JournalEntry {
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id])
+  branch       Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull)
   fiscalPeriod FiscalPeriod  @relation(fields: [fiscalPeriodId], references: [id], onDelete: Restrict)
   lines        JournalLine[]
 
   @@unique([tenantId, postingKey])
   @@unique([tenantId, entryNumber])
   @@index([tenantId, postingDate])
+  @@index([tenantId, branchId, postingDate])
   @@index([tenantId, sourceType, sourceId])
   @@map("journal_entries")
 }

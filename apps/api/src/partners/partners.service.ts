@@ -203,6 +203,10 @@ function toPartnerDto(p: {
   };
 }
 
+export const setPartnerAreasSchema = z.object({
+  areaIds: z.array(z.string().uuid()).max(500),
+});
+
 @Injectable()
 export class PartnersService {
   constructor(private readonly db: DatabaseService) {}
@@ -1470,5 +1474,151 @@ export class PartnersService {
 
       return { data: { deleted: true, id: partner.id } };
     });
+  }
+
+  // --- Per-tier unique Partner <-> Area assignments ---
+
+  async getAreas(auth: AuthContext, partnerId: string) {
+    if (auth.partnerScopeIds && !auth.partnerScopeIds.includes(partnerId)) {
+      throw Errors.forbidden('PARTNER_SCOPE_EXCEEDED', 'You cannot view areas outside your partner hierarchy.');
+    }
+    return this.db.withTenant(auth.tenantId!, async (tx) => {
+      const partner = await tx.partner.findFirst({
+        where: { id: partnerId, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+        select: { id: true, name: true, tier: true, branchId: true },
+      });
+      if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+      const rows = await tx.partnerArea.findMany({
+        where: { tenantId: auth.tenantId!, partnerId: partner.id },
+        include: {
+          area: { select: { id: true, name: true, code: true, areaType: true, branchId: true, status: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      return {
+        data: {
+          partnerId: partner.id,
+          tier: partner.tier,
+          areaIds: rows.map((r) => r.areaId),
+          areas: rows.map((r) => r.area),
+        },
+      };
+    });
+  }
+
+  async setAreas(auth: AuthContext, partnerId: string, input: z.infer<typeof setPartnerAreasSchema>) {
+    if (auth.partnerScopeIds) {
+      throw Errors.forbidden(
+        'AREA_ASSIGNMENT_RESTRICTED',
+        'Only ISP or branch staff can change partner area assignments.',
+      );
+    }
+    const uniqueIds = Array.from(new Set(input.areaIds));
+    try {
+      return await this.db.withTenant(auth.tenantId!, async (tx) => {
+        const partner = await tx.partner.findFirst({
+          where: { id: partnerId, tenantId: auth.tenantId!, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+          select: { id: true, name: true, tier: true, branchId: true, parentPartnerId: true },
+        });
+        if (!partner) throw Errors.notFound('PARTNER_NOT_FOUND', 'Partner not found.');
+
+        if (uniqueIds.length > 0) {
+          const areas = await tx.area.findMany({
+            where: { tenantId: auth.tenantId!, id: { in: uniqueIds } },
+            select: { id: true, name: true, branchId: true },
+          });
+          if (areas.length !== uniqueIds.length) {
+            throw Errors.badRequest('AREA_NOT_FOUND', 'One or more selected areas do not exist.');
+          }
+          // Enforce same branch when partner is assigned to a branch
+          if (partner.branchId) {
+            const wrongBranch = areas.find((a) => a.branchId && a.branchId !== partner.branchId);
+            if (wrongBranch) {
+              throw Errors.conflict(
+                'AREA_BRANCH_MISMATCH',
+                `Area "${wrongBranch.name}" belongs to a different branch than "${partner.name}".`,
+              );
+            }
+          }
+          // Enforce same-chain rule when parent already has assigned areas
+          if (partner.parentPartnerId) {
+            const parentLinks = await tx.partnerArea.findMany({
+              where: { tenantId: auth.tenantId!, partnerId: partner.parentPartnerId },
+              select: { areaId: true },
+            });
+            if (parentLinks.length > 0) {
+              const parentSet = new Set(parentLinks.map((l) => l.areaId));
+              const outside = areas.find((a) => !parentSet.has(a.id));
+              if (outside) {
+                throw Errors.conflict(
+                  'AREA_OUTSIDE_PARENT_SCOPE',
+                  `Area "${outside.name}" is not assigned to this partner's parent. Assign it to the parent first.`,
+                );
+              }
+            }
+          }
+          // Check same-tier exclusivity with a clear plain-language error
+          const taken = await tx.partnerArea.findFirst({
+            where: {
+              tenantId: auth.tenantId!,
+              areaId: { in: uniqueIds },
+              partnerTier: partner.tier,
+              partnerId: { not: partner.id },
+            },
+            include: {
+              area: { select: { name: true } },
+              partner: { select: { name: true } },
+            },
+          });
+          if (taken) {
+            const tierLabel =
+              partner.tier === 'FRANCHISE' ? 'Franchise' : partner.tier === 'DEALER' ? 'Dealer' : 'Sub-Dealer';
+            throw Errors.conflict(
+              'AREA_ALREADY_ASSIGNED_AT_TIER',
+              `Area "${taken.area.name}" is already assigned to ${tierLabel} "${taken.partner.name}". Each area can only have one partner at the same level.`,
+            );
+          }
+        }
+
+        await tx.partnerArea.deleteMany({
+          where: { tenantId: auth.tenantId!, partnerId: partner.id },
+        });
+        if (uniqueIds.length > 0) {
+          await tx.partnerArea.createMany({
+            data: uniqueIds.map((areaId) => ({
+              tenantId: auth.tenantId!,
+              partnerId: partner.id,
+              areaId,
+              partnerTier: partner.tier,
+            })),
+          });
+        }
+
+        await writeAudit(tx, {
+          tenantId: auth.tenantId,
+          branchId: partner.branchId ?? auth.branchId ?? null,
+          actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
+          actorUserId: auth.userId,
+          actorMembershipId: auth.membershipId,
+          action: 'partner.areas_updated',
+          resourceType: 'partner',
+          resourceId: partner.id,
+          ip: auth.ip,
+          userAgent: auth.userAgent,
+          correlationId: auth.requestId,
+          metadata: { partnerId: partner.id, tier: partner.tier, areaCount: uniqueIds.length, areaIds: uniqueIds },
+        });
+
+        return { data: { partnerId: partner.id, tier: partner.tier, areaIds: uniqueIds } };
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw Errors.conflict(
+          'AREA_ALREADY_ASSIGNED_AT_TIER',
+          'One of the selected areas is already assigned to another partner at the same level.',
+        );
+      }
+      throw error;
+    }
   }
 }

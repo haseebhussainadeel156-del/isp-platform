@@ -5,6 +5,7 @@ export type AuditDb = Pick<PrismaClient, 'auditEvent'> | Pick<Prisma.Transaction
 
 export interface AuditInput {
   tenantId: string | null;
+  branchId?: string | null;
   actorType: ActorType;
   actorUserId?: string | null;
   actorMembershipId?: string | null;
@@ -55,6 +56,7 @@ export async function writeAudit(db: AuditDb, input: AuditInput): Promise<void> 
   await db.auditEvent.create({
     data: {
       tenantId: input.tenantId,
+      branchId: input.branchId ?? null,
       actorType: input.actorType,
       actorUserId: input.actorUserId ?? null,
       actorMembershipId: input.actorMembershipId ?? null,

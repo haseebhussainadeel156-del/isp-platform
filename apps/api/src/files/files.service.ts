@@ -63,6 +63,7 @@ export class FilesService {
         const created = await tx.fileObject.create({
           data: {
             tenantId: auth.tenantId!,
+            branchId: auth.branchId ?? null,
             uploadedByUserId: auth.userId,
             filename,
             contentType: file.mimetype,
@@ -74,6 +75,7 @@ export class FilesService {
         });
         await writeAudit(tx, {
           tenantId: auth.tenantId,
+          branchId: created.branchId,
           actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
           actorUserId: auth.userId,
           actorMembershipId: auth.membershipId,
@@ -100,12 +102,18 @@ export class FilesService {
     const cursorId = query.cursor ? decodeCursor(query.cursor) : null;
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       if (cursorId) {
-        const anchor = await tx.fileObject.findFirst({ where: { id: cursorId }, select: { id: true } });
+        const anchor = await tx.fileObject.findFirst({
+          where: { id: cursorId, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+          select: { id: true },
+        });
         if (!anchor)
           throw Errors.badRequest('INVALID_CURSOR', 'The page cursor is not valid. Start from the first page.');
       }
       const rows = await tx.fileObject.findMany({
-        where: { status: { not: 'DELETED' } },
+        where: {
+          status: { not: 'DELETED' },
+          ...(auth.branchId ? { branchId: auth.branchId } : {}),
+        },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: query.limit + 1,
         ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
@@ -119,12 +127,15 @@ export class FilesService {
 
   async download(auth: AuthContext, id: string) {
     const file = await this.db.withTenant(auth.tenantId!, async (tx) => {
-      const record = await tx.fileObject.findFirst({ where: { id } });
+      const record = await tx.fileObject.findFirst({
+        where: { id, ...(auth.branchId ? { branchId: auth.branchId } : {}) },
+      });
       if (!record || record.status !== 'READY') {
         return { missing: true as const, status: record?.status ?? null };
       }
       await writeAudit(tx, {
         tenantId: auth.tenantId,
+        branchId: record.branchId,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
@@ -143,6 +154,7 @@ export class FilesService {
       // Write denied audit OUTSIDE the throwing transaction so PostgreSQL commits it.
       await writeAudit(this.db.admin, {
         tenantId: auth.tenantId,
+        branchId: auth.branchId ?? null,
         actorType: auth.isPlatformOwner ? 'PLATFORM_OWNER' : 'USER',
         actorUserId: auth.userId,
         actorMembershipId: auth.membershipId,
@@ -173,6 +185,7 @@ export class FilesService {
 
   private toDto(r: {
     id: string;
+    branchId: string | null;
     filename: string;
     contentType: string;
     sizeBytes: number;
@@ -183,6 +196,7 @@ export class FilesService {
   }) {
     return {
       id: r.id,
+      branchId: r.branchId,
       filename: r.filename,
       contentType: r.contentType,
       sizeBytes: r.sizeBytes,

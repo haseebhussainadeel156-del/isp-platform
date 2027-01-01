@@ -7,6 +7,7 @@ import { parseWith } from '../common/zod';
 
 const listJournalsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
+  branchId: z.string().uuid().optional(),
 });
 const reverseJournalBodySchema = z.object({
   reason: z.string().trim().min(3).max(400).default('Manual reversal'),
@@ -80,7 +81,7 @@ export class LedgerController {
   @RequirePermission('finance.journal.read')
   listJournals(@CurrentAuth() auth: AuthContext, @Query() rawQuery: Record<string, unknown>) {
     const q = parseWith(listJournalsQuerySchema, rawQuery ?? {});
-    return this.ledger.listJournals(auth, q.limit);
+    return this.ledger.listJournals(auth, q.limit, q.branchId);
   }
 
   @Get('ledger/journals/:id')
@@ -110,14 +111,16 @@ export class LedgerController {
   // Reports
   @Get('reports/trial-balance')
   @RequirePermission('finance.report.read')
-  trialBalance(@CurrentAuth() auth: AuthContext) {
-    return this.ledger.trialBalance(auth);
+  trialBalance(@CurrentAuth() auth: AuthContext, @Query('branchId') branchId?: string) {
+    const parsed = branchId ? parseWith(z.string().uuid(), branchId) : undefined;
+    return this.ledger.trialBalance(auth, parsed);
   }
 
   @Get('reports/profit-loss')
   @RequirePermission('finance.report.read')
-  profitAndLoss(@CurrentAuth() auth: AuthContext) {
-    return this.ledger.profitAndLoss(auth);
+  profitAndLoss(@CurrentAuth() auth: AuthContext, @Query('branchId') branchId?: string) {
+    const parsed = branchId ? parseWith(z.string().uuid(), branchId) : undefined;
+    return this.ledger.profitAndLoss(auth, parsed);
   }
 
   @Get('reports/balance-sheet')

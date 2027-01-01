@@ -11,89 +11,66 @@ interface BranchRow {
   id: string;
   name: string;
   code: string;
+  phone: string | null;
+  city: string | null;
+  address: string | null;
+  notes: string | null;
   status: string;
+  staffCount?: number;
+  partnerCount?: number;
+  subscriberCount?: number;
+  areaCount?: number;
   createdAt: string;
-}
-
-interface PartnerRef {
-  id: string;
-  branchId: string | null;
-}
-
-interface StaffRef {
-  membershipId: string;
-  branch: { id: string } | null;
-}
-
-interface SubRef {
-  id: string;
-  branchId?: string | null;
 }
 
 function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpdate: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [search, setSearch] = React.useState('');
+  const [statusFilter, setStatusFilter] = React.useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<BranchRow | null>(null);
   const [name, setName] = React.useState('');
   const [code, setCode] = React.useState('');
+  const [phone, setPhone] = React.useState('');
+  const [city, setCity] = React.useState('');
+  const [address, setAddress] = React.useState('');
+  const [notes, setNotes] = React.useState('');
   const [saving, setSaving] = React.useState(false);
 
   const query = useQuery({
     queryKey: ['branches'],
-    queryFn: async () => (await api.get<{ data: BranchRow[] }>('/branches')).data,
-  });
-  const partnersQuery = useQuery({
-    queryKey: ['partners', 'for-branches'],
-    queryFn: async () => (await api.get<{ data: PartnerRef[] }>('/partners')).data,
-  });
-  const staffQuery = useQuery({
-    queryKey: ['staff', 'for-branches'],
-    queryFn: async () => (await api.get<{ data: StaffRef[] }>('/staff')).data,
-  });
-  const subsQuery = useQuery({
-    queryKey: ['subscribers', 'for-branches'],
-    queryFn: async () => (await api.get<{ data: SubRef[] }>('/subscribers')).data,
+    queryFn: async () => (await api.get<{ data: BranchRow[] }>('/branches?limit=100')).data,
   });
 
   const branches = React.useMemo(() => query.data ?? [], [query.data]);
-  const partnersByBranch = React.useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of partnersQuery.data ?? []) {
-      if (p.branchId) map.set(p.branchId, (map.get(p.branchId) ?? 0) + 1);
-    }
-    return map;
-  }, [partnersQuery.data]);
-  const staffByBranch = React.useMemo(() => {
-    const map = new Map<string, number>();
-    for (const s of staffQuery.data ?? []) {
-      if (s.branch?.id) map.set(s.branch.id, (map.get(s.branch.id) ?? 0) + 1);
-    }
-    return map;
-  }, [staffQuery.data]);
-  const subsByBranch = React.useMemo(() => {
-    const map = new Map<string, number>();
-    for (const s of subsQuery.data ?? []) {
-      if (s.branchId) map.set(s.branchId, (map.get(s.branchId) ?? 0) + 1);
-    }
-    return map;
-  }, [subsQuery.data]);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return branches;
-    return branches.filter((b) => b.name.toLowerCase().includes(q) || b.code.toLowerCase().includes(q));
-  }, [branches, search]);
+    return branches.filter((b) => {
+      if (statusFilter !== 'ALL' && b.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        b.name.toLowerCase().includes(q) ||
+        b.code.toLowerCase().includes(q) ||
+        (b.city ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [branches, search, statusFilter]);
 
   const activeCount = branches.filter((b) => b.status === 'ACTIVE').length;
-  const assignedPartners = (partnersQuery.data ?? []).filter((p) => Boolean(p.branchId)).length;
-  const assignedStaff = (staffQuery.data ?? []).filter((s) => Boolean(s.branch?.id)).length;
+  const totalPartners = branches.reduce((sum, b) => sum + (b.partnerCount ?? 0), 0);
+  const totalStaff = branches.reduce((sum, b) => sum + (b.staffCount ?? 0), 0);
+  const totalAreas = branches.reduce((sum, b) => sum + (b.areaCount ?? 0), 0);
 
   function openCreate() {
     setEditing(null);
     setName('');
     setCode('');
+    setPhone('');
+    setCity('');
+    setAddress('');
+    setNotes('');
     setOpen(true);
   }
 
@@ -101,6 +78,10 @@ function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     setEditing(branch);
     setName(branch.name);
     setCode(branch.code);
+    setPhone(branch.phone ?? '');
+    setCity(branch.city ?? '');
+    setAddress(branch.address ?? '');
+    setNotes(branch.notes ?? '');
     setOpen(true);
   }
 
@@ -108,11 +89,19 @@ function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
     e.preventDefault();
     setSaving(true);
     try {
+      const payload = {
+        name: name.trim(),
+        ...(editing?.code === 'HQ' ? {} : { code: code.trim() }),
+        phone: phone.trim() || null,
+        city: city.trim() || null,
+        address: address.trim() || null,
+        notes: notes.trim() || null,
+      };
       if (editing) {
-        await api.patch(`/branches/${editing.id}`, { name: name.trim(), code: code.trim() });
+        await api.patch(`/branches/${editing.id}`, payload);
         toast.push('Branch updated.', 'success');
       } else {
-        await api.post('/branches', { name: name.trim(), code: code.trim() });
+        await api.post('/branches', { ...payload, code: code.trim() });
         toast.push('Branch added.', 'success');
       }
       setOpen(false);
@@ -138,11 +127,20 @@ function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18, flexWrap: 'wrap', gap: 12 }}>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          marginBottom: 18,
+          flexWrap: 'wrap',
+          gap: 12,
+        }}
+      >
         <div>
           <h1 style={{ margin: 0 }}>Branches</h1>
           <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
-            Manage offices and regions, and see how many partners, staff, and customers belong to each.
+            Manage offices and regions, and see how many staff, partners, areas, and customers belong to each.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -162,31 +160,48 @@ function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
 
       <div className="isp-grid" style={{ marginBottom: 18 }}>
         <Card>
-          <div className="isp-detail-label">Total branches</div>
-          <div className="isp-kpi-value">{branches.length}</div>
+          <div className="isp-detail-label">Active branches</div>
+          <div className="isp-kpi-value" style={{ color: 'var(--isp-success)' }}>
+            {activeCount} / {branches.length}
+          </div>
         </Card>
         <Card>
-          <div className="isp-detail-label">Active</div>
-          <div className="isp-kpi-value" style={{ color: 'var(--isp-success)' }}>{activeCount}</div>
+          <div className="isp-detail-label">Staff assigned</div>
+          <div className="isp-kpi-value">{totalStaff}</div>
         </Card>
         <Card>
-          <div className="isp-detail-label">Assigned partners</div>
-          <div className="isp-kpi-value">{assignedPartners}</div>
+          <div className="isp-detail-label">Partners assigned</div>
+          <div className="isp-kpi-value">{totalPartners}</div>
         </Card>
         <Card>
-          <div className="isp-detail-label">Assigned staff</div>
-          <div className="isp-kpi-value">{assignedStaff}</div>
+          <div className="isp-detail-label">Areas linked</div>
+          <div className="isp-kpi-value">{totalAreas}</div>
         </Card>
       </div>
 
       <Card className="">
-        <div style={{ maxWidth: 340, marginBottom: 14 }}>
-          <Input
-            label="Search branches"
-            placeholder="Name or code…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 14 }}>
+          <div style={{ flex: '1 1 260px', maxWidth: 340 }}>
+            <Input
+              label="Search branches"
+              placeholder="Name, code, or city…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 6, paddingBottom: 12 }}>
+            {(['ALL', 'ACTIVE', 'INACTIVE'] as const).map((s) => (
+              <Button
+                key={s}
+                type="button"
+                size="sm"
+                variant={statusFilter === s ? 'primary' : 'secondary'}
+                onClick={() => setStatusFilter(s)}
+              >
+                {s === 'ALL' ? 'All' : s === 'ACTIVE' ? 'Active' : 'Paused'}
+              </Button>
+            ))}
+          </div>
         </div>
         {query.isError ? (
           <ErrorState message="Could not load branches." onRetry={() => void query.refetch()} />
@@ -197,39 +212,57 @@ function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
             rows={filtered}
             emptyText="No branches added yet."
             columns={[
-              { key: 'name', header: 'Name', render: (r) => <strong>{r.name}</strong> },
+              {
+                key: 'name',
+                header: 'Name',
+                render: (r) => (
+                  <Link href={`/branches/${r.id}`} style={{ fontWeight: 600, color: 'inherit', textDecoration: 'none' }}>
+                    {r.name}
+                    {r.city ? (
+                      <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--isp-muted)' }}>{r.city}</div>
+                    ) : null}
+                  </Link>
+                ),
+              },
               { key: 'code', header: 'Code', render: (r) => <Badge tone="neutral">{r.code}</Badge> },
-              { key: 'partners', header: 'Partners', render: (r) => partnersByBranch.get(r.id) ?? 0 },
-              { key: 'staff', header: 'Staff', render: (r) => staffByBranch.get(r.id) ?? 0 },
-              { key: 'customers', header: 'Customers', render: (r) => subsByBranch.get(r.id) ?? 0 },
+              { key: 'staff', header: 'Staff', render: (r) => r.staffCount ?? 0 },
+              { key: 'partners', header: 'Partners', render: (r) => r.partnerCount ?? 0 },
+              { key: 'areas', header: 'Areas', render: (r) => r.areaCount ?? 0 },
+              { key: 'customers', header: 'Customers', render: (r) => r.subscriberCount ?? 0 },
               {
                 key: 'status',
                 header: 'Status',
                 render: (r) => (
                   <Badge tone={r.status === 'ACTIVE' ? 'success' : 'neutral'}>
-                    {r.status === 'ACTIVE' ? 'Active' : 'Inactive'}
+                    {r.status === 'ACTIVE' ? 'Active' : 'Paused'}
                   </Badge>
                 ),
               },
-              { key: 'created', header: 'Created', render: (r) => new Date(r.createdAt).toLocaleDateString() },
-              ...(canUpdate
-                ? [
-                    {
-                      key: 'actions',
-                      header: 'Actions',
-                      render: (r: BranchRow) => (
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <Button type="button" size="sm" variant="secondary" onClick={() => openEdit(r)}>
-                            Edit
-                          </Button>
+              {
+                key: 'actions',
+                header: 'Actions',
+                render: (r: BranchRow) => (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <Link href={`/branches/${r.id}`}>
+                      <Button type="button" size="sm" variant="secondary">
+                        View
+                      </Button>
+                    </Link>
+                    {canUpdate ? (
+                      <>
+                        <Button type="button" size="sm" variant="secondary" onClick={() => openEdit(r)}>
+                          Edit
+                        </Button>
+                        {r.code !== 'HQ' ? (
                           <Button type="button" size="sm" variant="ghost" onClick={() => void toggleStatus(r)}>
                             {r.status === 'ACTIVE' ? 'Pause' : 'Activate'}
                           </Button>
-                        </div>
-                      ),
-                    },
-                  ]
-                : []),
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                ),
+              },
             ]}
           />
         )}
@@ -243,13 +276,25 @@ function BranchesContent({ canCreate, canUpdate }: { canCreate: boolean; canUpda
             required
             placeholder="NORTH-1"
             value={code}
+            disabled={editing?.code === 'HQ'}
             onChange={(e) => setCode(e.target.value)}
           />
+          {editing?.code === 'HQ' ? (
+            <p style={{ margin: '-8px 0 12px', fontSize: 12, color: 'var(--isp-muted)' }}>
+              The head office code (HQ) stays fixed.
+            </p>
+          ) : null}
+          <Input label="City" placeholder="e.g. Lahore" value={city} onChange={(e) => setCity(e.target.value)} />
+          <Input label="Phone" placeholder="Office phone number" value={phone} onChange={(e) => setPhone(e.target.value)} />
+          <Input label="Address" placeholder="Street address" value={address} onChange={(e) => setAddress(e.target.value)} />
+          <Input label="Notes" placeholder="Optional notes about this office" value={notes} onChange={(e) => setNotes(e.target.value)} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" loading={saving}>{editing ? 'Save changes' : 'Add branch'}</Button>
+            <Button type="submit" loading={saving}>
+              {editing ? 'Save changes' : 'Add branch'}
+            </Button>
           </div>
         </form>
       </Modal>

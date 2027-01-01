@@ -269,6 +269,7 @@ export class PaymentsService {
 
       const { entry } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? sub.branchId ?? null,
         postingDate: paymentDate,
         sourceType: isTrustCollection ? 'TRUST_COLLECTION' : 'PAYMENT',
         postingKey: `pay:${input.idempotencyKey}`,
@@ -589,6 +590,7 @@ export class PaymentsService {
       const wallet = locked.get(partnerId)!;
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'WALLET_DEPOSIT',
         sourceId: partnerId,
@@ -688,6 +690,7 @@ export class PaymentsService {
       const wallet = locked.get(partnerId)!;
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: kind === 'LOAN' ? 'ADMIN_LOAN' : 'ADMIN_PROMO',
         sourceId: partnerId,
@@ -793,6 +796,7 @@ export class PaymentsService {
 
       const { entry } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'WALLET_TRANSFER',
         postingKey: `wtr:${input.idempotencyKey}`,
@@ -900,6 +904,7 @@ export class PaymentsService {
         }
         const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
           tenantId: auth.tenantId!,
+          branchId: auth.branchId ?? null,
           postingDate: new Date(),
           sourceType: 'WALLET_WITHDRAWAL',
           sourceId: partnerId,
@@ -980,6 +985,7 @@ export class PaymentsService {
 
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'WALLET_WITHDRAWAL',
         sourceId: partnerId,
@@ -1173,6 +1179,7 @@ export class PaymentsService {
 
       const { entry, idempotentReplay } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'LOAN_REPAYMENT',
         sourceId: partnerId,
@@ -1553,6 +1560,7 @@ export class PaymentsService {
       // Post wholesale journal (debit activating wallet, credit 4000, credit upstream margins as 2h PENDING)
       const { entry: wsJournal } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'TRUST_ACTIVATION_WHOLESALE',
         sourceId: invoice.id,

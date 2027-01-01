@@ -758,6 +758,7 @@ export class BillingService {
 
     const { entry } = await this.ledger.postJournalTx(tx, {
       tenantId: auth.tenantId!,
+      branchId: auth.branchId ?? null,
       postingDate: new Date(),
       sourceType: 'INVOICE_ISSUE',
       sourceId: inv.id,
@@ -890,6 +891,7 @@ export class BillingService {
 
       const { entry } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'CREDIT_NOTE',
         sourceId: orig.id,
@@ -971,6 +973,7 @@ export class BillingService {
 
       const { entry } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'WRITE_OFF',
         sourceId: inv.id,
@@ -1050,6 +1053,7 @@ export class BillingService {
       const rcpNumber = await this.ledger.nextSequenceTx(tx, auth.tenantId!, 'RCP', new Date().getUTCFullYear());
       const { entry } = await this.ledger.postJournalTx(tx, {
         tenantId: auth.tenantId!,
+        branchId: auth.branchId ?? null,
         postingDate: new Date(),
         sourceType: 'BAD_DEBT_RECOVERY',
         sourceId: inv.id,

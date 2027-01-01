@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import type { AuthContext } from '../common/auth-context';
 import { CurrentAuth, RequirePermission } from '../common/decorators';
 import { parseWith } from '../common/zod';
@@ -21,15 +22,17 @@ export class AreasController {
   @Get()
   @RequirePermission('organization.area.read')
   @ApiOperation({ summary: 'List all areas (flat)' })
-  list(@CurrentAuth() auth: AuthContext) {
-    return this.areas.list(auth);
+  list(@CurrentAuth() auth: AuthContext, @Query('branchId') branchId?: string) {
+    const parsedBranchId = branchId ? parseWith(z.string().uuid(), branchId) : undefined;
+    return this.areas.list(auth, parsedBranchId);
   }
 
   @Get('tree')
   @RequirePermission('organization.area.read')
   @ApiOperation({ summary: 'Get the nested area hierarchy tree' })
-  tree(@CurrentAuth() auth: AuthContext) {
-    return this.areas.tree(auth);
+  tree(@CurrentAuth() auth: AuthContext, @Query('branchId') branchId?: string) {
+    const parsedBranchId = branchId ? parseWith(z.string().uuid(), branchId) : undefined;
+    return this.areas.tree(auth, parsedBranchId);
   }
 
   @Get('groups')
