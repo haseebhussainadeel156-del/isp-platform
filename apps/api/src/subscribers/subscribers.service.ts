@@ -337,6 +337,7 @@ export class SubscribersService {
     tx: Prisma.TransactionClient,
     auth: AuthContext,
     partnerRef: string | null | undefined,
+    branchId?: string | null,
   ): Promise<void> {
     if (!partnerRef) {
       if (auth.partnerScopeIds) {
@@ -355,7 +356,7 @@ export class SubscribersService {
     }
     const partner = await tx.partner.findFirst({
       where: { id: partnerRef, tenantId: auth.tenantId! },
-      select: { id: true, name: true, status: true },
+      select: { id: true, name: true, status: true, branchId: true },
     });
     if (!partner) {
       throw Errors.badRequest('PARTNER_NOT_FOUND', 'Assigned partner does not exist in this workspace.');
@@ -364,6 +365,34 @@ export class SubscribersService {
       throw Errors.conflict(
         'PARTNER_NOT_ACTIVE',
         `Cannot assign a subscriber to partner "${partner.name}" because it is ${partner.status}.`,
+      );
+    }
+    if (branchId && partner.branchId && partner.branchId !== branchId) {
+      throw Errors.conflict(
+        'PARTNER_BRANCH_MISMATCH',
+        `Partner "${partner.name}" belongs to a different branch than this customer.`,
+      );
+    }
+  }
+
+  private async validateAreaBranchTx(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    areaId: string | null | undefined,
+    branchId: string | null | undefined,
+  ): Promise<void> {
+    if (!areaId) return;
+    const area = await tx.area.findFirst({
+      where: { id: areaId, tenantId },
+      select: { id: true, name: true, branchId: true },
+    });
+    if (!area) {
+      throw Errors.badRequest('AREA_NOT_FOUND', 'Selected service area does not exist in this workspace.');
+    }
+    if (branchId && area.branchId && area.branchId !== branchId) {
+      throw Errors.conflict(
+        'AREA_BRANCH_MISMATCH',
+        `Area "${area.name}" belongs to a different branch than this customer.`,
       );
     }
   }
@@ -635,7 +664,8 @@ export class SubscribersService {
         }
 
         // 4. Create subscriber
-        await this.validatePartnerRefTx(tx, auth, input.partnerRef);
+        await this.validatePartnerRefTx(tx, auth, input.partnerRef, effectiveBranchId);
+        await this.validateAreaBranchTx(tx, auth.tenantId!, input.areaId, effectiveBranchId);
         const sub = await tx.subscriber.create({
           data: {
             tenantId: auth.tenantId!,
@@ -1090,8 +1120,12 @@ export class SubscribersService {
       }
 
       const cleanEmail = input.email === '' ? null : input.email;
+      const effectiveBranchId = before.branchId;
       if (input.partnerRef !== undefined) {
-        await this.validatePartnerRefTx(tx, auth, input.partnerRef);
+        await this.validatePartnerRefTx(tx, auth, input.partnerRef, effectiveBranchId);
+      }
+      if (input.areaId !== undefined) {
+        await this.validateAreaBranchTx(tx, auth.tenantId!, input.areaId, effectiveBranchId);
       }
       const updated = await tx.subscriber.update({
         where: { id: before.id },

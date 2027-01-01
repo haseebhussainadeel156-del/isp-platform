@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, ErrorState, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, ErrorState, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
 import { formatMinor } from '@/lib/money';
@@ -48,26 +48,45 @@ function sourceLabel(s: string) {
   return s.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 }
 
-function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
+function LedgerContent({
+  canReadReports,
+  canReadBranches,
+}: {
+  canReadReports: boolean;
+  canReadBranches: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const { currency } = useTenantCurrency();
   const [tab, setTab] = React.useState(canReadReports ? 'tb' : 'journals');
+  const [branchId, setBranchId] = React.useState('');
+
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'for-ledger'],
+    enabled: canReadBranches,
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/branches?limit=100')).data,
+  });
 
   const tbQuery = useQuery({
-    queryKey: ['reports', 'tb'],
+    queryKey: ['reports', 'tb', branchId],
     enabled: canReadReports && tab === 'tb',
     queryFn: async () =>
       (
         await api.get<{
           data: { balanced: boolean; totalDebitMinor: string; totalCreditMinor: string; rows: TrialRow[] };
-        }>('/reports/trial-balance')
+        }>(branchId ? `/reports/trial-balance?branchId=${branchId}` : '/reports/trial-balance')
       ).data,
   });
   const jrnQuery = useQuery({
-    queryKey: ['ledger', 'journals'],
+    queryKey: ['ledger', 'journals', branchId],
     enabled: tab === 'journals',
-    queryFn: async () => (await api.get<{ data: JournalRow[] }>('/ledger/journals')).data,
+    queryFn: async () =>
+      (
+        await api.get<{ data: JournalRow[] }>(
+          branchId ? `/ledger/journals?branchId=${branchId}` : '/ledger/journals',
+        )
+      ).data,
   });
   const exQuery = useQuery({
     queryKey: ['reconciliation', 'exceptions'],
@@ -83,11 +102,29 @@ function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
 
   return (
     <div>
-      <div style={{ marginBottom: 20 }}>
-        <h1 style={{ margin: 0 }}>Reports</h1>
-        <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
-          Review account balances, transaction history, and make sure all wallets match your books.
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
+        <div>
+          <h1 style={{ margin: 0 }}>Reports</h1>
+          <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+            Review account balances, transaction history, and make sure all wallets match your books.
+          </p>
+        </div>
+        {canReadBranches && (branchesQuery.data ?? []).length > 1 ? (
+          <div style={{ minWidth: 220 }}>
+            <Select
+              label="Branch"
+              value={branchId}
+              onChange={(e) => setBranchId(e.target.value)}
+              options={[
+                { value: '', label: 'All branches' },
+                ...(branchesQuery.data ?? []).map((b) => ({
+                  value: b.id,
+                  label: `${b.name} (${b.code})`,
+                })),
+              ]}
+            />
+          </div>
+        ) : null}
       </div>
 
       <Tabs activeId={tab} onChange={setTab} items={tabs} />
@@ -207,5 +244,14 @@ function LedgerContent({ canReadReports }: { canReadReports: boolean }) {
 }
 
 export default function LedgerPage() {
-  return <AppShell>{(me) => <LedgerContent canReadReports={me.permissions.includes('finance.report.read')} />}</AppShell>;
+  return (
+    <AppShell>
+      {(me) => (
+        <LedgerContent
+          canReadReports={me.permissions.includes('finance.report.read')}
+          canReadBranches={me.permissions.includes('organization.branch.read')}
+        />
+      )}
+    </AppShell>
+  );
 }

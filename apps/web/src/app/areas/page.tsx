@@ -8,15 +8,30 @@ import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
 import { t } from '@/lib/i18n';
 
+interface AreaPartnerBadge {
+  id: string;
+  name: string;
+  code: string;
+  tier: string;
+}
+
 interface AreaNode {
   id: string;
+  branchId: string | null;
   parentId: string | null;
   name: string;
   code: string;
   areaType: string;
   sortOrder: number;
   status: string;
+  partners?: AreaPartnerBadge[];
   children?: AreaNode[];
+}
+
+interface BranchRef {
+  id: string;
+  name: string;
+  code: string;
 }
 
 interface AreaGroupRow {
@@ -38,6 +53,8 @@ function TreeRow({
   node,
   depth,
   canManage,
+  branchMap,
+  partnersByArea,
   onEdit,
   onDelete,
   onDropMove,
@@ -45,10 +62,14 @@ function TreeRow({
   node: AreaNode;
   depth: number;
   canManage: boolean;
+  branchMap: Map<string, BranchRef>;
+  partnersByArea: Map<string, AreaPartnerBadge[]>;
   onEdit: (node: AreaNode) => void;
   onDelete: (node: AreaNode) => void;
   onDropMove: (draggedId: string, targetParentId: string) => void;
 }) {
+  const branch = node.branchId ? branchMap.get(node.branchId) : null;
+  const assignedPartners = partnersByArea.get(node.id) ?? node.partners ?? [];
   return (
     <>
       <div
@@ -75,10 +96,16 @@ function TreeRow({
           gap: 10,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <Badge tone="info">{node.areaType}</Badge>
           <strong>{node.name}</strong>
           <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{node.code}</span>
+          {branch ? <Badge tone="neutral">{branch.code}</Badge> : null}
+          {assignedPartners.map((p) => (
+            <Badge key={p.id} tone="success">
+              {p.tier === 'FRANCHISE' ? 'F' : p.tier === 'DEALER' ? 'D' : 'SD'}: {p.name}
+            </Badge>
+          ))}
           {node.status !== 'ACTIVE' ? <Badge tone="neutral">{node.status}</Badge> : null}
         </div>
         {canManage ? (
@@ -98,6 +125,8 @@ function TreeRow({
           node={child}
           depth={depth + 1}
           canManage={canManage}
+          branchMap={branchMap}
+          partnersByArea={partnersByArea}
           onEdit={onEdit}
           onDelete={onDelete}
           onDropMove={onDropMove}
@@ -107,16 +136,26 @@ function TreeRow({
   );
 }
 
-function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canReadStaff: boolean }) {
+function AreasContent({
+  canManage,
+  canReadStaff,
+  canReadBranches,
+}: {
+  canManage: boolean;
+  canReadStaff: boolean;
+  canReadBranches: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = React.useState('tree');
+  const [branchFilter, setBranchFilter] = React.useState('');
   const [createOpen, setCreateOpen] = React.useState(false);
   const [editNode, setEditNode] = React.useState<AreaNode | null>(null);
 
   const [name, setName] = React.useState('');
   const [code, setCode] = React.useState('');
   const [areaType, setAreaType] = React.useState('ZONE');
+  const [areaBranchId, setAreaBranchId] = React.useState('');
   const [parentId, setParentId] = React.useState('');
 
   const [groupOpen, setGroupOpen] = React.useState(false);
@@ -128,13 +167,20 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
   const [selectedMembershipId, setSelectedMembershipId] = React.useState('');
   const [scopeDraft, setScopeDraft] = React.useState<string[]>([]);
 
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'for-areas'],
+    enabled: canReadBranches,
+    queryFn: async () => (await api.get<{ data: BranchRef[] }>('/branches?limit=100')).data,
+  });
   const flatQuery = useQuery({
-    queryKey: ['areas', 'flat'],
-    queryFn: async () => (await api.get<{ data: AreaNode[] }>('/areas')).data,
+    queryKey: ['areas', 'flat', branchFilter],
+    queryFn: async () =>
+      (await api.get<{ data: AreaNode[] }>(branchFilter ? `/areas?branchId=${branchFilter}` : '/areas')).data,
   });
   const treeQuery = useQuery({
-    queryKey: ['areas', 'tree'],
-    queryFn: async () => (await api.get<{ data: AreaNode[] }>('/areas/tree')).data,
+    queryKey: ['areas', 'tree', branchFilter],
+    queryFn: async () =>
+      (await api.get<{ data: AreaNode[] }>(branchFilter ? `/areas/tree?branchId=${branchFilter}` : '/areas/tree')).data,
   });
   const groupsQuery = useQuery({
     queryKey: ['areas', 'groups'],
@@ -164,9 +210,16 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
   async function handleCreateArea(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api.post('/areas', { name, code, areaType, parentId: parentId || null });
+      await api.post('/areas', {
+        name,
+        code,
+        areaType,
+        ...(areaBranchId ? { branchId: areaBranchId } : {}),
+        parentId: parentId || null,
+      });
       setName('');
       setCode('');
+      setAreaBranchId('');
       setParentId('');
       setCreateOpen(false);
       await refreshAreas();
@@ -180,7 +233,12 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
     e.preventDefault();
     if (!editNode) return;
     try {
-      await api.patch(`/areas/${editNode.id}`, { name, areaType, parentId: parentId || null });
+      await api.patch(`/areas/${editNode.id}`, {
+        name,
+        areaType,
+        ...(areaBranchId ? { branchId: areaBranchId } : {}),
+        parentId: parentId || null,
+      });
       setEditNode(null);
       await refreshAreas();
       toast.push('Area updated.', 'success');
@@ -243,6 +301,15 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
   }
 
   const allAreas = flatQuery.data ?? [];
+  const branches = branchesQuery.data ?? [];
+  const branchMap = React.useMemo(() => new Map(branches.map((b) => [b.id, b])), [branches]);
+  const partnersByArea = React.useMemo(() => {
+    const map = new Map<string, AreaPartnerBadge[]>();
+    for (const a of allAreas) {
+      if (a.partners && a.partners.length > 0) map.set(a.id, a.partners);
+    }
+    return map;
+  }, [allAreas]);
 
   return (
     <div>
@@ -269,6 +336,7 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
                 setName('');
                 setCode('');
                 setAreaType('ZONE');
+                setAreaBranchId(branchFilter || branches[0]?.id || '');
                 setParentId('');
                 setCreateOpen(true);
               }}
@@ -292,29 +360,47 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
       {tab === 'tree' ? (
         treeQuery.isError ? (
           <ErrorState message="Could not load areas." onRetry={() => void treeQuery.refetch()} />
-        ) : (treeQuery.data ?? []).length === 0 ? (
-          <EmptyState message="No areas defined yet. Add a Region or City to begin." />
         ) : (
           <Card>
+            {canReadBranches && branches.length > 0 ? (
+              <div style={{ maxWidth: 280, marginBottom: 12 }}>
+                <Select
+                  label="Filter by branch"
+                  value={branchFilter}
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  options={[
+                    { value: '', label: 'All branches' },
+                    ...branches.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+                  ]}
+                />
+              </div>
+            ) : null}
             <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginBottom: 8 }}>
-              Drag an area row onto another area to reparent it. Cycles and deletes with dependencies are blocked.
+              Drag an area row onto another area to move it. Badges show the branch and assigned partners (F = Franchise, D = Dealer, SD = Sub-Dealer).
             </div>
-            {(treeQuery.data ?? []).map((root) => (
-              <TreeRow
-                key={root.id}
-                node={root}
-                depth={0}
-                canManage={canManage}
-                onEdit={(n) => {
-                  setEditNode(n);
-                  setName(n.name);
-                  setAreaType(n.areaType);
-                  setParentId(n.parentId ?? '');
-                }}
-                onDelete={(n) => void handleDeleteArea(n)}
-                onDropMove={(dragged, target) => void handleDropMove(dragged, target)}
-              />
-            ))}
+            {(treeQuery.data ?? []).length === 0 ? (
+              <EmptyState message="No areas defined yet. Add a Region or City to begin." />
+            ) : (
+              (treeQuery.data ?? []).map((root) => (
+                <TreeRow
+                  key={root.id}
+                  node={root}
+                  depth={0}
+                  canManage={canManage}
+                  branchMap={branchMap}
+                  partnersByArea={partnersByArea}
+                  onEdit={(n) => {
+                    setEditNode(n);
+                    setName(n.name);
+                    setAreaType(n.areaType);
+                    setAreaBranchId(n.branchId ?? '');
+                    setParentId(n.parentId ?? '');
+                  }}
+                  onDelete={(n) => void handleDeleteArea(n)}
+                  onDropMove={(dragged, target) => void handleDropMove(dragged, target)}
+                />
+              ))
+            )}
           </Card>
         )
       ) : null}
@@ -360,7 +446,7 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
       {tab === 'scopes' ? (
         <Card>
           <p style={{ marginTop: 0, color: 'var(--isp-muted)', fontSize: 13 }}>
-            Staff area scopes are independent of branch scope (§9.3).
+            Assign specific service areas to staff members.
           </p>
           <Select
             label="Staff member"
@@ -422,13 +508,28 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
               { value: 'OTHER', label: 'Other' },
             ]}
           />
+          {canReadBranches && branches.length > 0 ? (
+            <Select
+              label="Branch"
+              value={areaBranchId}
+              onChange={(e) => {
+                setAreaBranchId(e.target.value);
+                setParentId('');
+              }}
+              options={[
+                ...branches.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+              ]}
+            />
+          ) : null}
           <Select
             label="Parent Area"
             value={parentId}
             onChange={(e) => setParentId(e.target.value)}
             options={[
               { value: '', label: '(Top-level root)' },
-              ...allAreas.map((a) => ({ value: a.id, label: `${a.name} (${a.code})` })),
+              ...allAreas
+                .filter((a) => !areaBranchId || !a.branchId || a.branchId === areaBranchId)
+                .map((a) => ({ value: a.id, label: `${a.name} (${a.code})` })),
             ]}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -455,6 +556,19 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
               { value: 'OTHER', label: 'Other' },
             ]}
           />
+          {canReadBranches && branches.length > 0 ? (
+            <Select
+              label="Branch"
+              value={areaBranchId}
+              onChange={(e) => {
+                setAreaBranchId(e.target.value);
+                setParentId('');
+              }}
+              options={[
+                ...branches.map((b) => ({ value: b.id, label: `${b.name} (${b.code})` })),
+              ]}
+            />
+          ) : null}
           <Select
             label="Parent Area"
             value={parentId}
@@ -462,7 +576,7 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
             options={[
               { value: '', label: '(Top-level root)' },
               ...allAreas
-                .filter((a) => a.id !== editNode?.id)
+                .filter((a) => a.id !== editNode?.id && (!areaBranchId || !a.branchId || a.branchId === areaBranchId))
                 .map((a) => ({ value: a.id, label: `${a.name} (${a.code})` })),
             ]}
           />
@@ -518,6 +632,7 @@ export default function AreasPage() {
         <AreasContent
           canManage={me.permissions.includes('organization.area.manage')}
           canReadStaff={me.permissions.includes('identity.user.read')}
+          canReadBranches={me.permissions.includes('organization.branch.read')}
         />
       )}
     </AppShell>

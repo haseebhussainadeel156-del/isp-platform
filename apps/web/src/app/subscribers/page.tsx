@@ -61,6 +61,8 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
   const [line1, setLine1] = React.useState('');
   const [city, setCity] = React.useState('');
   const [billingType, setBillingType] = React.useState('PREPAID');
+  const [branchId, setBranchId] = React.useState('');
+  const [areaId, setAreaId] = React.useState('');
   const [packageId, setPackageId] = React.useState('');
   const [partnerRef, setPartnerRef] = React.useState('');
   const [connectionType, setConnectionType] = React.useState('PPPOE');
@@ -79,12 +81,37 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
     enabled: open,
     queryFn: async () => (await api.get<{ data: PackageOption[] }>('/packages')).data,
   });
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'for-sub'],
+    enabled: open,
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/branches?limit=100')).data,
+  });
+  const areasQuery = useQuery({
+    queryKey: ['areas', 'for-sub', branchId],
+    enabled: open,
+    queryFn: async () =>
+      (
+        await api.get<{ data: Array<{ id: string; name: string; code: string; branchId: string | null }> }>(
+          branchId ? `/areas?branchId=${branchId}` : '/areas',
+        )
+      ).data,
+  });
   const partnersQuery = useQuery({
     queryKey: ['partners', 'for-sub'],
     enabled: open,
     queryFn: async () =>
-      (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
+      (
+        await api.get<{
+          data: Array<{ id: string; name: string; code: string; tier: string; branchId: string | null }>;
+        }>('/partners')
+      ).data,
   });
+  const filteredPartners = React.useMemo(() => {
+    const all = partnersQuery.data ?? [];
+    if (!branchId) return all;
+    return all.filter((p) => !p.branchId || p.branchId === branchId);
+  }, [partnersQuery.data, branchId]);
   const partnerAssignmentsQuery = useQuery({
     queryKey: ['partners', 'assignments', partnerRef],
     enabled: open && Boolean(partnerRef),
@@ -144,6 +171,8 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
         email: email || null,
         identityNumber: identityNumber || null,
         billingType,
+        ...(branchId ? { branchId } : {}),
+        areaId: areaId || null,
         partnerRef: partnerRef || null,
         installAddress: line1 || city ? { line1, city } : null,
         duplicateOverride: dupes.length > 0 && Boolean(overrideReason.trim()),
@@ -175,6 +204,8 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
       setIdentityNumber('');
       setLine1('');
       setCity('');
+      setBranchId('');
+      setAreaId('');
       setPackageId('');
       setPartnerRef('');
       setConnectionType('PPPOE');
@@ -294,6 +325,37 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
             />
             <Input label="Install Address" value={line1} onChange={(e) => setLine1(e.target.value)} />
             <Input label="City" value={city} onChange={(e) => setCity(e.target.value)} />
+            {(branchesQuery.data ?? []).length > 0 ? (
+              <Select
+                label="Branch"
+                value={branchId}
+                onChange={(e) => {
+                  setBranchId(e.target.value);
+                  setAreaId('');
+                  setPartnerRef('');
+                  setPackageId('');
+                }}
+                options={[
+                  { value: '', label: '(Default / own branch)' },
+                  ...(branchesQuery.data ?? []).map((b) => ({
+                    value: b.id,
+                    label: `${b.name} (${b.code})`,
+                  })),
+                ]}
+              />
+            ) : null}
+            <Select
+              label="Service Area (optional)"
+              value={areaId}
+              onChange={(e) => setAreaId(e.target.value)}
+              options={[
+                { value: '', label: '(No area selected)' },
+                ...(areasQuery.data ?? []).map((a) => ({
+                  value: a.id,
+                  label: `${a.name} (${a.code})`,
+                })),
+              ]}
+            />
             <Select
               label="Assigned Partner (optional)"
               value={partnerRef}
@@ -303,7 +365,7 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
               }}
               options={[
                 { value: '', label: '(Direct ISP customer)' },
-                ...(partnersQuery.data ?? []).map((p) => ({
+                ...filteredPartners.map((p) => ({
                   value: p.id,
                   label: `${p.name} (${p.tier} · ${p.code})`,
                 })),

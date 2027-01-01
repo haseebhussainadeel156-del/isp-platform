@@ -109,9 +109,26 @@ export class AreasService {
     return this.db.withTenant(auth.tenantId!, async (tx) => {
       const rows = await tx.area.findMany({
         where: { tenantId: auth.tenantId!, ...this.branchFilter(auth, branchId) },
+        include: {
+          partnerAreas: {
+            include: {
+              partner: { select: { id: true, name: true, code: true, tier: true } },
+            },
+          },
+        },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       });
-      return { data: rows.map(toArea) };
+      return {
+        data: rows.map((row) => ({
+          ...toArea(row),
+          partners: row.partnerAreas.map((pa) => ({
+            id: pa.partner.id,
+            name: pa.partner.name,
+            code: pa.partner.code,
+            tier: pa.partner.tier,
+          })),
+        })),
+      };
     });
   }
 

@@ -910,6 +910,15 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         </div>
       </details>
 
+      <div style={{ marginBottom: 18 }}>
+        <PartnerAreasCard
+          partnerId={p.id}
+          branchId={p.branchId}
+          canEdit={canUpdate}
+          canReadAreas={perms.has('organization.area.read')}
+        />
+      </div>
+
       <section id="sec-downline" className="isp-profile-section">
         <div className="isp-profile-section-head">
           <button type="button" onClick={() => toggleSec('downline')} style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}>
@@ -2023,6 +2032,122 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
         </form>
       </Modal>
     </div>
+  );
+}
+
+function PartnerAreasCard({
+  partnerId,
+  branchId,
+  canEdit,
+  canReadAreas,
+}: {
+  partnerId: string;
+  branchId: string | null;
+  canEdit: boolean;
+  canReadAreas: boolean;
+}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [draft, setDraft] = React.useState<string[]>([]);
+  const [saving, setSaving] = React.useState(false);
+
+  const assignedQuery = useQuery({
+    queryKey: ['partner', partnerId, 'areas'],
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: {
+            areaIds: string[];
+            areas: Array<{ id: string; name: string; code: string; areaType: string; branchId: string | null }>;
+          };
+        }>(`/partners/${partnerId}/areas`)
+      ).data,
+  });
+
+  const availableQuery = useQuery({
+    queryKey: ['areas', 'for-partner', branchId ?? 'all'],
+    enabled: canReadAreas && canEdit,
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: Array<{ id: string; name: string; code: string; areaType: string; branchId: string | null }>;
+        }>(branchId ? `/areas?branchId=${branchId}` : '/areas')
+      ).data,
+  });
+
+  React.useEffect(() => {
+    if (assignedQuery.data) {
+      setDraft(assignedQuery.data.areaIds);
+    }
+  }, [assignedQuery.data]);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await api.put(`/partners/${partnerId}/areas`, { areaIds: draft });
+      await qc.invalidateQueries({ queryKey: ['partner', partnerId, 'areas'] });
+      await qc.invalidateQueries({ queryKey: ['areas'] });
+      toast.push('Assigned areas saved.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not save assigned areas.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const assignedAreas = assignedQuery.data?.areas ?? [];
+  const availableAreas = availableQuery.data ?? [];
+
+  return (
+    <Card>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: 15 }}>Assigned Service Areas ({assignedAreas.length})</h2>
+          <p style={{ margin: '2px 0 0', fontSize: 12.5, color: 'var(--isp-muted)' }}>
+            Each area can have one Franchise, one Dealer, and one Sub-Dealer in the same chain (never two partners at the same level).
+          </p>
+        </div>
+        {canEdit && canReadAreas ? (
+          <Button type="button" size="sm" loading={saving} onClick={() => void handleSave()}>
+            Save areas
+          </Button>
+        ) : null}
+      </div>
+
+      {assignedAreas.length > 0 ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: canEdit && canReadAreas ? 12 : 0 }}>
+          {assignedAreas.map((a) => (
+            <Badge key={a.id} tone="success">
+              {a.name} ({a.code})
+            </Badge>
+          ))}
+        </div>
+      ) : (
+        <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--isp-muted)' }}>
+          No service areas assigned yet.
+        </p>
+      )}
+
+      {canEdit && canReadAreas && availableAreas.length > 0 ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, paddingTop: 10, borderTop: '1px solid var(--isp-border)' }}>
+          {availableAreas.map((a) => {
+            const checked = draft.includes(a.id);
+            return (
+              <label key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() =>
+                    setDraft((prev) => (checked ? prev.filter((id) => id !== a.id) : [...prev, a.id]))
+                  }
+                />
+                {a.name} ({a.code})
+              </label>
+            );
+          })}
+        </div>
+      ) : null}
+    </Card>
   );
 }
 

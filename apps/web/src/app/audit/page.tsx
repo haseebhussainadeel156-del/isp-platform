@@ -27,11 +27,24 @@ function humanActor(actor: string) {
   return actor.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 }
 
-function AuditContent() {
+function AuditContent({ canReadBranches }: { canReadBranches: boolean }) {
+  const [branchId, setBranchId] = React.useState('');
   const [action, setAction] = React.useState('');
   const [outcome, setOutcome] = React.useState('');
   const [correlationId, setCorrelationId] = React.useState('');
-  const [applied, setApplied] = React.useState<{ action?: string; outcome?: string; correlationId?: string }>({});
+  const [applied, setApplied] = React.useState<{
+    branchId?: string;
+    action?: string;
+    outcome?: string;
+    correlationId?: string;
+  }>({});
+
+  const branchesQuery = useQuery({
+    queryKey: ['branches', 'for-audit'],
+    enabled: canReadBranches,
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/branches?limit=100')).data,
+  });
 
   const query = useQuery({
     queryKey: ['audit', applied],
@@ -41,6 +54,7 @@ function AuditContent() {
   function applyFilters(e: React.FormEvent) {
     e.preventDefault();
     setApplied({
+      ...(branchId ? { branchId } : {}),
       ...(action.trim() ? { action: action.trim() } : {}),
       ...(outcome ? { outcome } : {}),
       ...(correlationId.trim() ? { correlationId: correlationId.trim() } : {}),
@@ -58,6 +72,22 @@ function AuditContent() {
 
       <Card>
         <form onSubmit={applyFilters} style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
+          {canReadBranches && (branchesQuery.data ?? []).length > 1 ? (
+            <div style={{ minWidth: 180 }}>
+              <Select
+                label="Branch"
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+                options={[
+                  { value: '', label: 'All branches' },
+                  ...(branchesQuery.data ?? []).map((b) => ({
+                    value: b.id,
+                    label: `${b.name} (${b.code})`,
+                  })),
+                ]}
+              />
+            </div>
+          ) : null}
           <div style={{ flex: '1 1 200px' }}>
             <Input
               label="Action"
@@ -123,5 +153,9 @@ function AuditContent() {
 }
 
 export default function AuditPage() {
-  return <AppShell>{() => <AuditContent />}</AppShell>;
+  return (
+    <AppShell>
+      {(me) => <AuditContent canReadBranches={me.permissions.includes('organization.branch.read')} />}
+    </AppShell>
+  );
 }
