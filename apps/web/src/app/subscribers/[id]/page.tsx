@@ -286,6 +286,27 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
     enabled: addSvcOpen || trustOpen,
     queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
   });
+  const partnerAssignmentsQuery = useQuery({
+    queryKey: ['partners', 'assignments', ownerPartnerRef],
+    enabled: Boolean(ownerPartnerRef) && (addSvcOpen || trustOpen),
+    queryFn: async () =>
+      (
+        await api.get<{ data: { assignments: Array<{ packageId: string; effectiveTo: string | null }> } }>(
+          `/partners/${ownerPartnerRef}/assignments`,
+        )
+      ).data,
+  });
+  const availablePackagesForSub = React.useMemo(() => {
+    const allPkgs = packagesQuery.data ?? [];
+    if (!ownerPartnerRef) return allPkgs;
+    const now = new Date();
+    const allowedIds = new Set(
+      (partnerAssignmentsQuery.data?.assignments ?? [])
+        .filter((a) => !a.effectiveTo || new Date(a.effectiveTo) > now)
+        .map((a) => a.packageId),
+    );
+    return allPkgs.filter((pkg) => allowedIds.has(pkg.id));
+  }, [packagesQuery.data, ownerPartnerRef, partnerAssignmentsQuery.data]);
 
   React.useEffect(() => {
     if (!activateTargetId) {
@@ -1192,8 +1213,14 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
             value={svcPkgId}
             onChange={(e) => setSvcPkgId(e.target.value)}
             options={[
-              { value: '', label: 'Select package…' },
-              ...(packagesQuery.data ?? []).map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
+              {
+                value: '',
+                label:
+                  ownerPartnerRef && availablePackagesForSub.length === 0
+                    ? 'No packages assigned to this partner'
+                    : 'Select package…',
+              },
+              ...availablePackagesForSub.map((pkg) => ({ value: pkg.id, label: `${pkg.name} (${pkg.code})` })),
             ]}
           />
           <Input label="PPPoE / Service Username *" required placeholder="alice.ppp" value={svcUsername} onChange={(e) => setSvcUsername(e.target.value)} />

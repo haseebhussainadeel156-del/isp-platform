@@ -745,6 +745,31 @@ export class SubscribersService {
     });
     if (!pkg) throw Errors.notFound('PACKAGE_NOT_FOUND', 'Package not found.');
 
+    // If this customer belongs to a partner, require that partner to have this package assigned.
+    const ownerSub = await tx.subscriber.findFirst({
+      where: { id: subscriberId, tenantId: auth.tenantId! },
+      select: { partnerRef: true },
+    });
+    if (ownerSub?.partnerRef) {
+      const now = new Date();
+      const assignment = await tx.resellerPackageAssignment.findFirst({
+        where: {
+          tenantId: auth.tenantId!,
+          resellerRef: ownerSub.partnerRef,
+          packageId: input.packageId,
+          effectiveFrom: { lte: now },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+        },
+        select: { id: true },
+      });
+      if (!assignment) {
+        throw Errors.conflict(
+          'PACKAGE_NOT_ASSIGNED_TO_PARTNER',
+          'This package is not assigned to the selected partner. Assign it in the partner\'s Package Rates tab first.',
+        );
+      }
+    }
+
     const targetVersion = input.packageVersionId
       ? pkg.versions.find((v) => v.id === input.packageVersionId)
       : (pkg.versions.find((v) => v.id === pkg.publishedVersionId) ?? pkg.versions[0]);

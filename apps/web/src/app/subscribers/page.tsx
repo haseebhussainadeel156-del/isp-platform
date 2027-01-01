@@ -85,6 +85,36 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
     queryFn: async () =>
       (await api.get<{ data: Array<{ id: string; name: string; code: string; tier: string }> }>('/partners')).data,
   });
+  const partnerAssignmentsQuery = useQuery({
+    queryKey: ['partners', 'assignments', partnerRef],
+    enabled: open && Boolean(partnerRef),
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: { assignments: Array<{ packageId: string; effectiveTo: string | null }> };
+        }>(`/partners/${partnerRef}/assignments`)
+      ).data,
+  });
+  const partnerControlsQuery = useQuery({
+    queryKey: ['partners', 'controls', partnerRef],
+    enabled: open && Boolean(partnerRef),
+    queryFn: async () =>
+      (
+        await api.get<{ data: { controls: { allowSetPackage: boolean } } }>(`/partners/${partnerRef}/controls`)
+      ).data.controls,
+  });
+  const canAssignInitialPackage = !partnerRef || Boolean(partnerControlsQuery.data?.allowSetPackage);
+  const availablePackages = React.useMemo(() => {
+    const allPkgs = packagesQuery.data ?? [];
+    if (!partnerRef) return allPkgs;
+    const now = new Date();
+    const allowedIds = new Set(
+      (partnerAssignmentsQuery.data?.assignments ?? [])
+        .filter((a) => !a.effectiveTo || new Date(a.effectiveTo) > now)
+        .map((a) => a.packageId),
+    );
+    return allPkgs.filter((p) => allowedIds.has(p.id));
+  }, [packagesQuery.data, partnerRef, partnerAssignmentsQuery.data]);
 
   async function handleCheckDupes() {
     try {
@@ -254,7 +284,10 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
             <Select
               label="Assigned Partner (optional)"
               value={partnerRef}
-              onChange={(e) => setPartnerRef(e.target.value)}
+              onChange={(e) => {
+                setPartnerRef(e.target.value);
+                setPackageId('');
+              }}
               options={[
                 { value: '', label: '(Direct ISP customer)' },
                 ...(partnersQuery.data ?? []).map((p) => ({
@@ -263,15 +296,27 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
                 })),
               ]}
             />
-            <Select
-              label="Initial Package (optional)"
-              value={packageId}
-              onChange={(e) => setPackageId(e.target.value)}
-              options={[
-                { value: '', label: '(No service yet)' },
-                ...(packagesQuery.data ?? []).map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })),
-              ]}
-            />
+            {canAssignInitialPackage ? (
+              <Select
+                label="Initial Package (optional)"
+                value={packageId}
+                onChange={(e) => setPackageId(e.target.value)}
+                options={[
+                  {
+                    value: '',
+                    label:
+                      partnerRef && availablePackages.length === 0
+                        ? '(No packages assigned to this partner)'
+                        : '(No service yet)',
+                  },
+                  ...availablePackages.map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })),
+                ]}
+              />
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--isp-text-muted)', alignSelf: 'center', padding: '6px 0' }}>
+                Assign / Change Package is turned Off for this partner.
+              </div>
+            )}
             <Select
               label="Connection Type"
               value={connectionType}
