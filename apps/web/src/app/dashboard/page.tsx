@@ -1,10 +1,12 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Badge, Card, ErrorState, LoadingState } from '@isp/ui';
+import { Card, ErrorState, LoadingState } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
+import type { MePayload } from '@/lib/api';
 
 interface DashboardSummary {
   scope: 'platform' | 'tenant' | 'branch';
@@ -14,7 +16,8 @@ interface DashboardSummary {
   pendingRelogin: boolean;
 }
 
-function DashboardContent() {
+function DashboardContent({ me }: { me: MePayload }) {
+  const perms = new Set(me.permissions);
   const query = useQuery({
     queryKey: ['dashboard'],
     queryFn: async () => (await api.get<{ data: DashboardSummary }>('/dashboard')).data,
@@ -26,36 +29,94 @@ function DashboardContent() {
 
   const d = query.data;
   const labelMap: Record<string, string> = {
-    tenants: 'ISP Workspaces',
+    tenants: 'ISP workspaces',
     branches: 'Branches',
-    staff: 'Staff Members',
-    activeStaff: 'Active Staff',
-    auditEvents: 'Audit Events',
+    staff: 'Staff members',
+    activeStaff: 'Active staff',
+    auditEvents: 'Activity entries',
     files: 'Files',
   };
+
+  const quickActions = [
+    {
+      href: '/subscribers',
+      title: 'Customers',
+      desc: 'Add, activate, renew, or manage internet plans.',
+      show: perms.has('subscriber.subscriber.read'),
+    },
+    {
+      href: '/partners',
+      title: 'Partners & wallets',
+      desc: 'Check Franchises, Dealers, Sub-Dealers, and balances.',
+      show: perms.has('partner.partner.read'),
+    },
+    {
+      href: '/packages',
+      title: 'Packages',
+      desc: 'Create or update internet plans and pricing.',
+      show: perms.has('catalog.package.read'),
+    },
+    {
+      href: '/payments',
+      title: 'Payments',
+      desc: 'View receipts and confirm staff cash handovers.',
+      show: perms.has('billing.payment.read'),
+    },
+    {
+      href: '/billing',
+      title: 'Bills',
+      desc: 'Review open, paid, and trust bills.',
+      show: perms.has('billing.invoice.read'),
+    },
+    {
+      href: '/staff',
+      title: 'Staff & permissions',
+      desc: 'Invite team members and manage access.',
+      show: perms.has('identity.user.read'),
+    },
+  ].filter((a) => a.show);
+
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
-        <h1 style={{ margin: 0, fontSize: 22 }}>Dashboard</h1>
-        <Badge tone="info">{d.scope.toUpperCase()}</Badge>
-        {d.tenant ? <span style={{ color: 'var(--isp-muted)', fontSize: 13 }}>{d.tenant.name}</span> : null}
+      <div style={{ marginBottom: 20 }}>
+        <h1 style={{ margin: 0 }}>
+          {d.tenant ? d.tenant.name : 'Platform dashboard'}
+        </h1>
+        <p style={{ margin: '4px 0 0', color: 'var(--isp-muted)', fontSize: 13.5 }}>
+          Overview of your workspace activity and quick shortcuts.
+        </p>
       </div>
+
       <div className="isp-grid">
         {Object.entries(d.counts).map(([key, value]) => (
           <Card key={key}>
-            <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{labelMap[key] ?? key}</div>
-            <div style={{ fontSize: 28, fontWeight: 700, marginTop: 4 }}>{value === null ? '—' : value}</div>
+            <div className="isp-detail-label">{labelMap[key] ?? key}</div>
+            <div className="isp-kpi-value">{value === null ? '—' : value.toLocaleString()}</div>
           </Card>
         ))}
         <Card>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)' }}>Active Permissions</div>
-          <div style={{ fontSize: 28, fontWeight: 700, marginTop: 4 }}>{d.permissions}</div>
+          <div className="isp-detail-label">Active permissions</div>
+          <div className="isp-kpi-value">{d.permissions}</div>
         </Card>
       </div>
+
+      {quickActions.length > 0 ? (
+        <section style={{ marginTop: 28 }}>
+          <h2 style={{ margin: '0 0 4px', fontSize: 16 }}>Quick shortcuts</h2>
+          <div className="isp-quick-links">
+            {quickActions.map((a) => (
+              <Link key={a.href} href={a.href} className="isp-quick-link">
+                <span className="isp-quick-link-title">{a.title}</span>
+                <span className="isp-quick-link-desc">{a.desc}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
 
 export default function DashboardPage() {
-  return <AppShell>{() => <DashboardContent />}</AppShell>;
+  return <AppShell>{(me) => <DashboardContent me={me} />}</AppShell>;
 }

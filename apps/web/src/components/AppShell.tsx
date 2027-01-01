@@ -8,6 +8,30 @@ import { Badge, Button, ErrorState, Input, LoadingState, Modal, Select, useToast
 import { api, fetchMe, type MePayload } from '@/lib/api';
 import { t } from '@/lib/i18n';
 
+interface NavItem {
+  href: string;
+  label: string;
+  show: boolean;
+  children?: Array<{ href: string; label: string }>;
+}
+
+interface NavSection {
+  title: string;
+  items: NavItem[];
+}
+
+function BrandMark() {
+  return (
+    <span className="isp-brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+        <path d="M2.5 8a5.5 5.5 0 0 1 11 0" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round" />
+        <path d="M5 10.2a3.3 3.3 0 0 1 6 0" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round" />
+        <circle cx="8" cy="12.2" r="1.4" fill="#ffffff" />
+      </svg>
+    </span>
+  );
+}
+
 export function AppShell({ children }: { children: (me: MePayload) => React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -34,10 +58,12 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
     queryKey: ['platform', 'tenants', 'switcher'],
     enabled: Boolean(switcherOpen && meQuery.data?.context.isPlatformOwner),
     queryFn: async () =>
-      (await api.get<{ data: Array<{ id: string; name: string; slug: string; status: string }> }>('/tenants', {
-        status: 'ACTIVE',
-        limit: 100,
-      })).data,
+      (
+        await api.get<{ data: Array<{ id: string; name: string; slug: string; status: string }> }>('/tenants', {
+          status: 'ACTIVE',
+          limit: 100,
+        })
+      ).data,
   });
 
   React.useEffect(() => {
@@ -57,45 +83,65 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   const perms = new Set(me.permissions);
   const inTenant = Boolean(me.context.tenantId);
 
-  const navItems: Array<{
-    href: string;
-    label: string;
-    show: boolean;
-    children?: Array<{ href: string; label: string }>;
-  }> = [
-    { href: '/dashboard', label: t.nav.dashboard, show: true },
-    { href: '/platform', label: t.nav.platform, show: me.context.isPlatformOwner },
-    { href: '/branches', label: t.nav.branches, show: inTenant && perms.has('organization.branch.read') },
-    { href: '/areas', label: t.nav.areas, show: inTenant && perms.has('organization.area.read') },
-    { href: '/packages', label: t.nav.packages, show: inTenant && perms.has('catalog.package.read') },
-    { href: '/policies', label: t.nav.policies, show: inTenant && perms.has('catalog.policy.read') },
-    { href: '/subscribers', label: t.nav.subscribers, show: inTenant && perms.has('subscriber.subscriber.read') },
-    { href: '/search', label: t.nav.search, show: inTenant && perms.has('subscriber.subscriber.read') },
+  const sections: NavSection[] = [
     {
-      href: '/partners',
-      label: t.nav.partners,
-      show: inTenant && perms.has('partner.partner.read'),
-      children: [
-        { href: '/partners', label: 'Overview' },
-        { href: '/partners/franchises', label: 'Franchises' },
-        { href: '/partners/dealers', label: 'Dealers' },
-        { href: '/partners/sub-dealers', label: 'Sub-Dealers' },
-        { href: '/partners/tree', label: 'Hierarchy Tree' },
+      title: 'Main',
+      items: [
+        { href: '/dashboard', label: t.nav.dashboard, show: true },
+        { href: '/platform', label: t.nav.platform, show: me.context.isPlatformOwner },
+        { href: '/search', label: t.nav.search, show: inTenant && perms.has('subscriber.subscriber.read') },
       ],
     },
-    { href: '/billing', label: t.nav.billing, show: inTenant && perms.has('billing.invoice.read') },
-    { href: '/payments', label: t.nav.payments, show: inTenant && perms.has('billing.payment.read') },
-    { href: '/ledger', label: t.nav.ledger, show: inTenant && perms.has('finance.journal.read') },
-    { href: '/bulk-jobs', label: t.nav.bulkJobs, show: inTenant && perms.has('subscriber.subscriber.read') },
     {
-      href: '/imports',
-      label: t.nav.imports,
-      show: inTenant && (perms.has('subscriber.subscriber.import') || perms.has('subscriber.subscriber.export')),
+      title: 'Customers & Plans',
+      items: [
+        { href: '/subscribers', label: 'Customers', show: inTenant && perms.has('subscriber.subscriber.read') },
+        { href: '/packages', label: t.nav.packages, show: inTenant && perms.has('catalog.package.read') },
+        { href: '/policies', label: t.nav.policies, show: inTenant && perms.has('catalog.policy.read') },
+        { href: '/bulk-jobs', label: t.nav.bulkJobs, show: inTenant && perms.has('subscriber.subscriber.read') },
+        {
+          href: '/imports',
+          label: 'Import & Export',
+          show: inTenant && (perms.has('subscriber.subscriber.import') || perms.has('subscriber.subscriber.export')),
+        },
+      ],
     },
-    { href: '/staff', label: t.nav.staff, show: inTenant && perms.has('identity.user.read') },
-    { href: '/roles', label: t.nav.roles, show: inTenant && perms.has('identity.role.read') },
-    { href: '/settings', label: t.nav.settings, show: inTenant && perms.has('system.settings.read') },
-    { href: '/audit', label: t.nav.audit, show: inTenant && perms.has('system.audit.read') },
+    {
+      title: 'Partners',
+      items: [
+        {
+          href: '/partners',
+          label: t.nav.partners,
+          show: inTenant && perms.has('partner.partner.read'),
+          children: [
+            { href: '/partners', label: 'Overview' },
+            { href: '/partners/franchises', label: 'Franchises' },
+            { href: '/partners/dealers', label: 'Dealers' },
+            { href: '/partners/sub-dealers', label: 'Sub-Dealers' },
+            { href: '/partners/tree', label: 'Partner Tree' },
+          ],
+        },
+      ],
+    },
+    {
+      title: 'Money',
+      items: [
+        { href: '/billing', label: 'Bills', show: inTenant && perms.has('billing.invoice.read') },
+        { href: '/payments', label: t.nav.payments, show: inTenant && perms.has('billing.payment.read') },
+        { href: '/ledger', label: 'Reports', show: inTenant && perms.has('finance.journal.read') },
+      ],
+    },
+    {
+      title: 'Admin',
+      items: [
+        { href: '/branches', label: t.nav.branches, show: inTenant && perms.has('organization.branch.read') },
+        { href: '/areas', label: t.nav.areas, show: inTenant && perms.has('organization.area.read') },
+        { href: '/staff', label: t.nav.staff, show: inTenant && perms.has('identity.user.read') },
+        { href: '/roles', label: t.nav.roles, show: inTenant && perms.has('identity.role.read') },
+        { href: '/settings', label: t.nav.settings, show: inTenant && perms.has('system.settings.read') },
+        { href: '/audit', label: 'Activity Log', show: inTenant && perms.has('system.audit.read') },
+      ],
+    },
   ];
 
   async function handleLogout() {
@@ -139,47 +185,62 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
   return (
     <div className="isp-shell">
       <nav className="isp-sidebar" aria-label="Primary navigation">
-        <div className="isp-brand">{t.appName}</div>
-        {navItems
-          .filter((item) => item.show)
-          .map((item) => {
-            const active =
-              pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(`${item.href}/`));
-            if (item.children && item.children.length > 0) {
-              const isOpen = partnersExpanded || active;
-              return (
-                <div key={item.href}>
-                  <button
-                    type="button"
-                    className={`isp-nav-group-btn${active ? ' isp-nav-link-active' : ''}`}
-                    aria-expanded={isOpen}
-                    onClick={() => setPartnersExpanded((prev) => !prev)}
-                  >
-                    <span>{item.label}</span>
-                    <span style={{ fontSize: 11 }}>{isOpen ? '▾' : '▸'}</span>
-                  </button>
-                  {isOpen ? (
-                    <div className="isp-nav-sublist">
-                      {item.children.map((sub) => (
-                        <Link
-                          key={sub.href}
-                          href={sub.href}
-                          className={`isp-nav-sublink${pathname === sub.href ? ' isp-nav-sublink-active' : ''}`}
-                        >
-                          {sub.label}
-                        </Link>
-                      ))}
+        <div className="isp-brand">
+          <BrandMark />
+          <span>{t.appName}</span>
+        </div>
+
+        {sections.map((section) => {
+          const visibleItems = section.items.filter((i) => i.show);
+          if (visibleItems.length === 0) return null;
+          return (
+            <React.Fragment key={section.title}>
+              <div className="isp-nav-section-label">{section.title}</div>
+              {visibleItems.map((item) => {
+                const active =
+                  pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(`${item.href}/`));
+                if (item.children && item.children.length > 0) {
+                  const isOpen = partnersExpanded || active;
+                  return (
+                    <div key={item.href}>
+                      <button
+                        type="button"
+                        className={`isp-nav-group-btn${active ? ' isp-nav-link-active' : ''}`}
+                        aria-expanded={isOpen}
+                        onClick={() => setPartnersExpanded((prev) => !prev)}
+                      >
+                        <span>{item.label}</span>
+                        <span style={{ fontSize: 11, opacity: 0.85 }}>{isOpen ? '▾' : '▸'}</span>
+                      </button>
+                      {isOpen ? (
+                        <div className="isp-nav-sublist">
+                          {item.children.map((sub) => (
+                            <Link
+                              key={sub.href}
+                              href={sub.href}
+                              className={`isp-nav-sublink${pathname === sub.href ? ' isp-nav-sublink-active' : ''}`}
+                            >
+                              {sub.label}
+                            </Link>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
-                  ) : null}
-                </div>
-              );
-            }
-            return (
-              <Link key={item.href} href={item.href} className={`isp-nav-link${active ? ' isp-nav-link-active' : ''}`}>
-                {item.label}
-              </Link>
-            );
-          })}
+                  );
+                }
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`isp-nav-link${active ? ' isp-nav-link-active' : ''}`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </React.Fragment>
+          );
+        })}
       </nav>
 
       <div className="isp-main">
@@ -204,14 +265,24 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
         ) : null}
 
         <header className="isp-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <Badge tone={inTenant ? 'info' : 'warning'}>
-              {inTenant ? (me.context.tenantSlug ?? 'Tenant') : 'Platform Scope'}
+              {inTenant ? (me.context.tenantSlug ?? 'Workspace') : 'Platform'}
             </Badge>
-            {me.context.branchId ? <Badge tone="neutral">Branch Scoped</Badge> : null}
-            <span style={{ color: 'var(--isp-muted)', fontSize: 13 }}>{me.user.email}</span>
+            {me.context.branchId ? <Badge tone="neutral">Branch</Badge> : null}
+            <span
+              style={{
+                color: 'var(--isp-muted)',
+                fontSize: 13,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {me.user.email}
+            </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {me.context.isPlatformOwner ? (
               <Button
                 type="button"
@@ -226,7 +297,7 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
                 Switch ISP
               </Button>
             ) : null}
-            <Button type="button" variant="secondary" size="sm" onClick={() => void handleLogout()}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => void handleLogout()}>
               {t.common.signOut}
             </Button>
           </div>
@@ -248,7 +319,7 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
               ]}
             />
             <Input
-              label="Reason (recorded in audit log)"
+              label="Reason (recorded in activity log)"
               required
               minLength={5}
               placeholder="Support verification"
