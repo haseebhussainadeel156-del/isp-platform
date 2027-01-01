@@ -99,6 +99,29 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const qc = useQueryClient();
   const toast = useToast();
   const { currency: tenantCurrency } = useTenantCurrency();
+  const [openSecs, setOpenSecs] = React.useState({
+    details: false,
+    downline: true,
+    customers: true,
+    rates: true,
+    wallet: true,
+    controls: true,
+    tax: false,
+    activity: false,
+  });
+  const toggleSec = (k: keyof typeof openSecs) =>
+    setOpenSecs((prev) => ({ ...prev, [k]: !prev[k] }));
+  const setAllSecs = (open: boolean) =>
+    setOpenSecs({
+      details: open,
+      downline: open,
+      customers: open,
+      rates: open,
+      wallet: open,
+      controls: open,
+      tax: open,
+      activity: open,
+    });
 
   const canCreate = perms.has('partner.partner.create');
   const canUpdate = perms.has('partner.partner.update');
@@ -736,31 +759,39 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
           </div>
 
           <nav className="isp-profile-jump" aria-label="Jump to section">
-            <a href="#sec-wallet"><span>Wallet &amp; history</span></a>
-            <a href="#sec-rates">
+            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 6px 6px', borderBottom: '1px solid var(--isp-border)', marginBottom: 4 }}>
+              <button type="button" className="isp-col-reset" onClick={() => setAllSecs(true)}>
+                Expand all
+              </button>
+              <button type="button" className="isp-col-reset" onClick={() => setAllSecs(false)}>
+                Collapse all
+              </button>
+            </div>
+            <a href="#sec-wallet" onClick={() => setOpenSecs((s) => ({ ...s, wallet: true }))}><span>Wallet &amp; history</span></a>
+            <a href="#sec-rates" onClick={() => setOpenSecs((s) => ({ ...s, rates: true }))}>
               <span>Package rates</span>
               <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{assignmentCount}</span>
             </a>
             {childTier ? (
-              <a href="#sec-downline">
+              <a href="#sec-downline" onClick={() => setOpenSecs((s) => ({ ...s, downline: true }))}>
                 <span>{tierLabel(childTier)}s</span>
                 <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{children.length}</span>
               </a>
             ) : null}
-            <a href="#sec-customers">
+            <a href="#sec-customers" onClick={() => setOpenSecs((s) => ({ ...s, customers: true }))}>
               <span>Customers</span>
               <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{subscriberCount}</span>
             </a>
-            <a href="#sec-controls"><span>Permissions &amp; limits</span></a>
-            <a href="#sec-details"><span>Business details</span></a>
-            <a href="#sec-tax"><span>Tax settings</span></a>
-            {canReadAudit ? <a href="#sec-activity"><span>Activity log</span></a> : null}
+            <a href="#sec-controls" onClick={() => setOpenSecs((s) => ({ ...s, controls: true }))}><span>Permissions &amp; limits</span></a>
+            <a href="#sec-details" onClick={() => setOpenSecs((s) => ({ ...s, details: true }))}><span>Business details</span></a>
+            <a href="#sec-tax" onClick={() => setOpenSecs((s) => ({ ...s, tax: true }))}><span>Tax settings</span></a>
+            {canReadAudit ? <a href="#sec-activity" onClick={() => setOpenSecs((s) => ({ ...s, activity: true }))}><span>Activity log</span></a> : null}
           </nav>
         </aside>
 
         {/* Main Scrollable Stream */}
         <div className="isp-profile-stream">
-      <details id="sec-details" className="isp-profile-collapse">
+      <details id="sec-details" className="isp-profile-collapse" open={openSecs.details} onToggle={(e) => { const el = e.currentTarget; setOpenSecs((s) => (s.details === el.open ? s : { ...s, details: el.open })); }}>
         <summary>
           <span>Business details &amp; notes</span>
           <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
@@ -881,8 +912,12 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
 
       <section id="sec-downline" className="isp-profile-section">
         <div className="isp-profile-section-head">
-          <h2 className="isp-profile-section-title">Downline partners ({children.length})</h2>
+          <button type="button" onClick={() => toggleSec('downline')} style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}>
+            <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.downline ? '▾' : '▸'}</span>
+            <h2 className="isp-profile-section-title">Downline partners ({children.length})</h2>
+          </button>
         </div>
+        {openSecs.downline ? (
         <div>
           {canCreate && childTier ? (
             (() => {
@@ -972,13 +1007,17 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             ]}
           />
         </div>
+        ) : null}
       </section>
 
       <section id="sec-customers" className="isp-profile-section">
         <div className="isp-profile-section-head">
-          <h2 className="isp-profile-section-title">Assigned customers ({subscriberCount})</h2>
+          <button type="button" onClick={() => toggleSec('customers')} style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}>
+            <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.customers ? '▾' : '▸'}</span>
+            <h2 className="isp-profile-section-title">Assigned customers ({subscriberCount})</h2>
+          </button>
         </div>
-      {subsQuery.isError ? (
+      {openSecs.customers ? (subsQuery.isError ? (
           <ErrorState message="Could not load assigned subscribers." onRetry={() => void subsQuery.refetch()} />
         ) : (
           <Table
@@ -1001,14 +1040,17 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               { key: 'status', header: 'Status', render: (s) => <Badge tone={s.status === 'ACTIVE' ? 'success' : 'neutral'}>{s.status}</Badge> },
             ]}
           />
-        )}
+        ) : null}
       </section>
 
       <section id="sec-rates" className="isp-profile-section">
         <div className="isp-profile-section-head">
-          <h2 className="isp-profile-section-title">Package rates ({assignmentCount})</h2>
+          <button type="button" onClick={() => toggleSec('rates')} style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}>
+            <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.rates ? '▾' : '▸'}</span>
+            <h2 className="isp-profile-section-title">Package rates ({assignmentCount})</h2>
+          </button>
         </div>
-      {assignmentsQuery.isError ? (
+      {openSecs.rates ? (assignmentsQuery.isError ? (
           <ErrorState message="Could not load rate assignments." onRetry={() => void assignmentsQuery.refetch()} />
         ) : (
           <Card>
@@ -1157,14 +1199,17 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               </form>
             ) : null}
           </Card>
-        )}
+        )) : null}
       </section>
 
       <section id="sec-wallet" className="isp-profile-section">
         <div className="isp-profile-section-head">
-          <h2 className="isp-profile-section-title">Wallet &amp; history</h2>
+          <button type="button" onClick={() => toggleSec('wallet')} style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}>
+            <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.wallet ? '▾' : '▸'}</span>
+            <h2 className="isp-profile-section-title">Wallet &amp; history</h2>
+          </button>
         </div>
-      {walletQuery.isError ? (
+      {openSecs.wallet ? (walletQuery.isError ? (
           <ErrorState message="Could not load wallet." onRetry={() => void walletQuery.refetch()} />
         ) : walletQuery.isLoading || !walletQuery.data ? (
           <LoadingState />
@@ -1328,11 +1373,17 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               </div>
             );
           })()
-        )}
+        )) : null}
       </section>
 
       <section id="sec-controls" className="isp-profile-section">
-      {controlsQuery.isError ? (
+        <div className="isp-profile-section-head">
+          <button type="button" onClick={() => toggleSec('controls')} style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}>
+            <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.controls ? '▾' : '▸'}</span>
+            <h2 className="isp-profile-section-title">Permissions &amp; limits</h2>
+          </button>
+        </div>
+      {openSecs.controls ? (controlsQuery.isError ? (
           <ErrorState message="Could not load partner permissions & limits." onRetry={() => void controlsQuery.refetch()} />
         ) : controlsQuery.isLoading ? (
           <LoadingState />
@@ -1615,10 +1666,10 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               ) : null}
             </form>
           </Card>
-        )}
+        )) : null}
       </section>
 
-      <details id="sec-tax" className="isp-profile-collapse">
+      <details id="sec-tax" className="isp-profile-collapse" open={openSecs.tax} onToggle={(e) => { const el = e.currentTarget; setOpenSecs((s) => (s.tax === el.open ? s : { ...s, tax: el.open })); }}>
         <summary>
           <span>Tax settings{p.hasTaxOverride ? ' (custom override)' : ''}</span>
           <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
@@ -1755,7 +1806,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
       </details>
 
       {canReadAudit ? (
-        <details id="sec-activity" className="isp-profile-collapse">
+        <details id="sec-activity" className="isp-profile-collapse" open={openSecs.activity} onToggle={(e) => { const el = e.currentTarget; setOpenSecs((s) => (s.activity === el.open ? s : { ...s, activity: el.open })); }}>
           <summary>
             <span>Activity log</span>
             <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>

@@ -201,6 +201,7 @@ export function Table<T extends { id?: string; membershipId?: string | null }>({
   emptyText = 'No records found.',
   hasMore = false,
   onLoadMore,
+  storageKey,
 }: {
   columns: TableColumn<T>[];
   rows: T[];
@@ -208,17 +209,130 @@ export function Table<T extends { id?: string; membershipId?: string | null }>({
   emptyText?: string;
   hasMore?: boolean;
   onLoadMore?: () => void;
+  storageKey?: string;
 }) {
+  const toggleableCols = React.useMemo(
+    () => columns.filter((c) => Boolean(c.header && c.header.trim())),
+    [columns],
+  );
+  const autoKey = React.useMemo(() => {
+    const colSig = toggleableCols.map((c) => c.key).join(',');
+    if (storageKey) return `isp.cols.${storageKey}`;
+    if (typeof window !== 'undefined') return `isp.cols.${window.location.pathname}:${colSig}`;
+    return `isp.cols.${colSig}`;
+  }, [storageKey, toggleableCols]);
+
+  const [hiddenKeys, setHiddenKeys] = React.useState<string[]>([]);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(autoKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setHiddenKeys(parsed.filter((k) => typeof k === 'string'));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoKey]);
+
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [menuOpen]);
+
+  const hiddenSet = React.useMemo(() => new Set(hiddenKeys), [hiddenKeys]);
+  const visibleColumns = React.useMemo(() => {
+    const filtered = columns.filter((c) => !hiddenSet.has(c.key));
+    return filtered.length > 0 ? filtered : columns.slice(0, 1);
+  }, [columns, hiddenSet]);
+
+  function updateHidden(next: string[]) {
+    setHiddenKeys(next);
+    if (typeof window !== 'undefined') {
+      try {
+        if (next.length === 0) window.localStorage.removeItem(autoKey);
+        else window.localStorage.setItem(autoKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  function toggleColumn(key: string) {
+    if (hiddenSet.has(key)) {
+      updateHidden(hiddenKeys.filter((k) => k !== key));
+      return;
+    }
+    const remainingVisible = toggleableCols.filter((c) => !hiddenSet.has(c.key) && c.key !== key);
+    if (remainingVisible.length === 0) return;
+    updateHidden([...hiddenKeys, key]);
+  }
+
   if (loading && rows.length === 0) return <LoadingState />;
   if (!loading && rows.length === 0) return <EmptyState message={emptyText} />;
 
+  const showChooser = toggleableCols.length >= 3;
+
   return (
     <div>
+      {showChooser ? (
+        <div className="isp-table-toolbar">
+          <div className="isp-col-picker" ref={menuRef}>
+            <button
+              type="button"
+              className="isp-btn isp-btn-secondary isp-btn-sm"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              Columns{hiddenKeys.length > 0 ? ` (${visibleColumns.filter((c) => c.header.trim()).length}/${toggleableCols.length})` : ''}
+            </button>
+            {menuOpen ? (
+              <div className="isp-col-menu" role="menu">
+                <div className="isp-col-menu-head">
+                  <span>Show columns</span>
+                  {hiddenKeys.length > 0 ? (
+                    <button
+                      type="button"
+                      className="isp-col-reset"
+                      onClick={() => updateHidden([])}
+                    >
+                      Reset
+                    </button>
+                  ) : null}
+                </div>
+                {toggleableCols.map((col) => {
+                  const checked = !hiddenSet.has(col.key);
+                  return (
+                    <label key={col.key} className="isp-col-item">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleColumn(col.key)}
+                      />
+                      <span>{col.header}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <div className="isp-table-wrap">
         <table className="isp-table">
           <thead>
             <tr>
-              {columns.map((col) => (
+              {visibleColumns.map((col) => (
                 <th key={col.key}>{col.header}</th>
               ))}
             </tr>
@@ -226,7 +340,7 @@ export function Table<T extends { id?: string; membershipId?: string | null }>({
           <tbody>
             {rows.map((row, idx) => (
               <tr key={row.id ?? row.membershipId ?? String(idx)}>
-                {columns.map((col) => (
+                {visibleColumns.map((col) => (
                   <td key={col.key}>{col.render(row)}</td>
                 ))}
               </tr>

@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, Card, EmptyState, ErrorState, Input, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
@@ -246,8 +247,16 @@ function AreasContent({ canManage, canReadStaff }: { canManage: boolean; canRead
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-        <h1 style={{ margin: 0, fontSize: 22 }}>{t.areas.title}</h1>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div>
+          <h1 style={{ margin: 0 }}>{t.areas.title}</h1>
+          <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--isp-muted)' }}>
+            Organize neighborhoods, sectors, and area groups. Drag and drop to move areas.
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Link href="/branches">
+            <Button type="button" variant="secondary">← Branches</Button>
+          </Link>
           {canManage && tab === 'groups' ? (
             <Button type="button" onClick={() => setGroupOpen(true)}>
               New group

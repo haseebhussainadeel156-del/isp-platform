@@ -156,6 +156,17 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
   const toast = useToast();
   const canAssignCollector = perms.has('identity.user.read');
   const [noteBody, setNoteBody] = React.useState('');
+  const [openSecs, setOpenSecs] = React.useState({
+    plans: true,
+    billing: true,
+    notes: true,
+    details: false,
+    activity: false,
+  });
+  const toggleSec = (k: keyof typeof openSecs) =>
+    setOpenSecs((prev) => ({ ...prev, [k]: !prev[k] }));
+  const setAllSecs = (open: boolean) =>
+    setOpenSecs({ plans: open, billing: open, notes: open, details: open, activity: open });
 
   // Edit subscriber modal
   const [editOpen, setEditOpen] = React.useState(false);
@@ -849,22 +860,38 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
           </div>
 
           <nav className="isp-profile-jump" aria-label="Jump to section">
-            <a href="#sec-plans">
+            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 6px 6px', borderBottom: '1px solid var(--isp-border)', marginBottom: 4 }}>
+              <button
+                type="button"
+                className="isp-col-reset"
+                onClick={() => setAllSecs(true)}
+              >
+                Expand all
+              </button>
+              <button
+                type="button"
+                className="isp-col-reset"
+                onClick={() => setAllSecs(false)}
+              >
+                Collapse all
+              </button>
+            </div>
+            <a href="#sec-plans" onClick={() => setOpenSecs((s) => ({ ...s, plans: true }))}>
               <span>Internet plans</span>
               <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{p.services.length}</span>
             </a>
-            <a href="#sec-billing">
+            <a href="#sec-billing" onClick={() => setOpenSecs((s) => ({ ...s, billing: true }))}>
               <span>Bills &amp; payments</span>
               <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{(p.billing.invoices?.length ?? 0) + (p.billing.payments?.length ?? 0)}</span>
             </a>
-            <a href="#sec-notes">
+            <a href="#sec-notes" onClick={() => setOpenSecs((s) => ({ ...s, notes: true }))}>
               <span>Notes &amp; documents</span>
               <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{p.notes.length + p.documents.length}</span>
             </a>
-            <a href="#sec-details">
+            <a href="#sec-details" onClick={() => setOpenSecs((s) => ({ ...s, details: true }))}>
               <span>Customer details</span>
             </a>
-            <a href="#sec-activity">
+            <a href="#sec-activity" onClick={() => setOpenSecs((s) => ({ ...s, activity: true }))}>
               <span>Activity log</span>
               <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{p.activity.length}</span>
             </a>
@@ -876,7 +903,14 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
           {/* 1. Internet Plans (Services) */}
           <section id="sec-plans" className="isp-profile-section">
             <div className="isp-profile-section-head">
-              <h2 className="isp-profile-section-title">Internet plans ({p.services.length})</h2>
+              <button
+                type="button"
+                onClick={() => toggleSec('plans')}
+                style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}
+              >
+                <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.plans ? '▾' : '▸'}</span>
+                <h2 className="isp-profile-section-title">Internet plans ({p.services.length})</h2>
+              </button>
               {perms.has('subscriber.service.activate') && allowSetPackage ? (
                 <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
                   + Assign package
@@ -884,7 +918,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
               ) : null}
             </div>
 
-            {p.services.length === 0 ? (
+            {openSecs.plans ? (p.services.length === 0 ? (
               <EmptyState message="No internet plan assigned yet. Click + Assign package to add one and activate it." />
             ) : (
               <div style={{ display: 'grid', gap: 12 }}>
@@ -1009,29 +1043,36 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                 </Card>
               ))}
             </div>
-          )}
+          )} ) : null}
 
           </section>
 
           {/* 2. Bills & Payments */}
           <section id="sec-billing" className="isp-profile-section">
             <div className="isp-profile-section-head">
-              <div>
-                <h2 className="isp-profile-section-title">Bills &amp; payments</h2>
-                <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 2 }}>
+              <button
+                type="button"
+                onClick={() => toggleSec('billing')}
+                style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', textAlign: 'left', fontFamily: 'var(--isp-font)' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.billing ? '▾' : '▸'}</span>
+                  <h2 className="isp-profile-section-title">Bills &amp; payments</h2>
+                </div>
+                <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 2, paddingLeft: 18 }}>
                   Amount due:{' '}
                   <strong style={{ color: dueMinor > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
                     {formatMinor(dueMinor, tenantCurrency)}
                   </strong>
                 </div>
-              </div>
+              </button>
               {perms.has('billing.payment.create') ? (
                 <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
                   Record Payment
                 </Button>
               ) : null}
             </div>
-            {(!p.billing.invoices?.length && !p.billing.payments?.length) ? (
+            {openSecs.billing ? ((!p.billing.invoices?.length && !p.billing.payments?.length) ? (
               <EmptyState message="No bills or payments recorded yet." />
             ) : (
               <div className="isp-profile-split">
@@ -1071,14 +1112,22 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                   />
                 </div>
               </div>
-            )}
+            )} ) : null}
           </section>
 
           {/* 3. Notes & Documents */}
           <section id="sec-notes" className="isp-profile-section">
             <div className="isp-profile-section-head">
-              <h2 className="isp-profile-section-title">Notes &amp; documents</h2>
+              <button
+                type="button"
+                onClick={() => toggleSec('notes')}
+                style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--isp-font)' }}
+              >
+                <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.notes ? '▾' : '▸'}</span>
+                <h2 className="isp-profile-section-title">Notes &amp; documents</h2>
+              </button>
             </div>
+            {openSecs.notes ? (
             <div className="isp-profile-split">
               <div>
                 <h3 style={{ margin: '0 0 8px', fontSize: 13.5, color: 'var(--isp-muted)' }}>Notes ({p.notes.length})</h3>
@@ -1116,10 +1165,11 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                 />
               </div>
             </div>
+            ) : null}
           </section>
 
           {/* 4. Customer Details (Collapsible) */}
-          <details id="sec-details" className="isp-profile-collapse">
+          <details id="sec-details" className="isp-profile-collapse" open={openSecs.details} onToggle={(e) => { const el = e.currentTarget; setOpenSecs((s) => (s.details === el.open ? s : { ...s, details: el.open })); }}>
             <summary>
               <span>Customer details &amp; address</span>
               <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
@@ -1164,7 +1214,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
           </details>
 
           {/* 5. Activity Log (Collapsible) */}
-          <details id="sec-activity" className="isp-profile-collapse">
+          <details id="sec-activity" className="isp-profile-collapse" open={openSecs.activity} onToggle={(e) => { const el = e.currentTarget; setOpenSecs((s) => (s.activity === el.open ? s : { ...s, activity: el.open })); }}>
             <summary>
               <span>Activity log ({p.activity.length})</span>
               <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
