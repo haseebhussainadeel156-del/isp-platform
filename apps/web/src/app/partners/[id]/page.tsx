@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { PartnerFormModal, type PartnerFormData, type PartnerTier } from '@/components/PartnerFormModal';
 import { api } from '@/lib/api';
@@ -99,7 +99,6 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   const qc = useQueryClient();
   const toast = useToast();
   const { currency: tenantCurrency } = useTenantCurrency();
-  const [tab, setTab] = React.useState('overview');
 
   const canCreate = perms.has('partner.partner.create');
   const canUpdate = perms.has('partner.partner.update');
@@ -122,13 +121,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const subsQuery = useQuery({
     queryKey: ['partners', 'subscribers', id],
-    enabled: tab === 'subscribers',
     queryFn: async () =>
       (await api.get<{ data: Array<{ id: string; reference: string; displayName: string; phone: string; status: string; serviceCount: number }> }>(`/partners/${id}/subscribers`)).data,
   });
   const walletQuery = useQuery({
     queryKey: ['partners', 'wallet', id],
-    enabled: tab === 'wallet',
     queryFn: async () =>
       (
         await api.get<{
@@ -149,7 +146,6 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const assignmentsQuery = useQuery({
     queryKey: ['partners', 'assignments', id],
-    enabled: tab === 'rates',
     queryFn: async () =>
       (
         await api.get<{
@@ -172,13 +168,12 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const packagesQuery = useQuery({
     queryKey: ['packages', 'for-partner-profile'],
-    enabled: tab === 'rates',
     queryFn: async () => (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/packages')).data,
   });
   const parentPartnerIdForRates = profileQuery.data?.parentPartnerId ?? null;
   const parentAssignmentsQuery = useQuery({
     queryKey: ['partners', 'assignments', parentPartnerIdForRates],
-    enabled: tab === 'rates' && Boolean(parentPartnerIdForRates),
+    enabled: Boolean(parentPartnerIdForRates),
     queryFn: async () =>
       (
         await api.get<{
@@ -190,7 +185,6 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   });
   const taxQuery = useQuery({
     queryKey: ['partners', 'tax-config', id],
-    enabled: tab === 'tax',
     queryFn: async () => (await api.get<{ data: TaxConfigPayload }>(`/partners/${id}/tax-config`)).data,
   });
   const controlsQuery = useQuery({
@@ -269,7 +263,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
   }, [controlsQuery.data]);
   const auditQuery = useQuery({
     queryKey: ['audit', 'partner', id],
-    enabled: canReadAudit && tab === 'activity',
+    enabled: canReadAudit,
     queryFn: async () =>
       (await api.get<{ data: Array<{ id: string; createdAt: string; actorType: string; action: string; outcome: string; metadata: unknown }> }>('/audit', { resourceId: id, limit: 50 })).data,
   });
@@ -587,166 +581,190 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
     }
   }
 
+  const availBal = bigIntOrZero(p.wallet?.availableBalanceMinor);
+  const pendingBal = bigIntOrZero(p.wallet?.pendingBalanceMinor);
+  const heldBal = bigIntOrZero(p.wallet?.heldBalanceMinor);
+  const iouBal = bigIntOrZero(p.wallet?.iouBalanceMinor);
+  const loanBal = bigIntOrZero(p.wallet?.loanBalanceMinor);
+  const canWithdrawBal = iouBal > 0n ? 0n : availBal > loanBal ? availBal - loanBal : 0n;
+
   return (
     <div>
-      <div style={{ marginBottom: 10, fontSize: 13 }}>
-        <Link href="/partners" style={{ color: 'var(--isp-primary)' }}>
-          ← Back to Partners
+      <div style={{ marginBottom: 12, fontSize: 13 }}>
+        <Link
+          href={p.tier === 'FRANCHISE' ? '/partners/franchises' : p.tier === 'DEALER' ? '/partners/dealers' : '/partners/sub-dealers'}
+          style={{ color: 'var(--isp-primary)', fontWeight: 600 }}
+        >
+          ← Back to {tierLabel(p.tier)}s
         </Link>
       </div>
 
-      <Card>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: 10, flexWrap: 'wrap' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <h1 style={{ margin: 0, fontSize: 22 }}>{p.name}</h1>
-              <Badge tone="neutral">{p.code}</Badge>
-              <Badge tone="info">{tierLabel(p.tier)}</Badge>
-              <Badge tone={p.status === 'ACTIVE' ? 'success' : 'danger'}>{p.status}</Badge>
-              <Badge tone="neutral">{effectiveCurrency}</Badge>
+      <div className="isp-profile-layout">
+        {/* Sticky Left Summary Rail */}
+        <aside className="isp-profile-rail">
+          <div className="isp-profile-identity">
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <h1 style={{ margin: 0, fontSize: 20, wordBreak: 'break-word' }}>{p.name}</h1>
+                <div style={{ fontSize: 12.5, color: 'var(--isp-muted)', marginTop: 2 }}>
+                  {tierLabel(p.tier)} · {p.code}
+                </div>
+              </div>
+              <Badge tone={p.status === 'ACTIVE' ? 'success' : p.status === 'SUSPENDED' ? 'warning' : 'danger'}>
+                {p.status === 'ACTIVE' ? 'Active' : p.status === 'SUSPENDED' ? 'Paused' : 'Inactive'}
+              </Badge>
             </div>
-            <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
-              Parent:{' '}
-              {p.parent ? (
-                <Link href={`/partners/${p.parent.id}`} style={{ color: 'var(--isp-primary)' }}>
-                  {p.parent.name} ({tierLabel(p.parent.tier)})
-                </Link>
-              ) : (
-                'ISP Direct (top-level)'
-              )}{' '}
-              · Branch: <strong>{p.branch ? `${p.branch.name} (${p.branch.code})` : 'All'}</strong> · Downline:{' '}
-              <strong>{children.length}</strong> · Subscribers: <strong>{subscriberCount}</strong>
+
+            <div className="isp-profile-meta">
+              <div>
+                Parent:{' '}
+                {p.parent ? (
+                  <Link href={`/partners/${p.parent.id}`} style={{ fontWeight: 600 }}>
+                    {p.parent.name}
+                  </Link>
+                ) : (
+                  <strong style={{ color: 'var(--isp-text)' }}>Direct company</strong>
+                )}
+              </div>
+              <div>Branch: <strong style={{ color: 'var(--isp-text)' }}>{p.branch ? p.branch.name : 'All branches'}</strong></div>
+              {p.contactPhone ? <div>{p.contactPhone}</div> : null}
+              {p.contactEmail ? <div>{p.contactEmail}</div> : null}
+            </div>
+
+            <div className="isp-profile-stats">
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Ready to use</span>
+                <span className="isp-profile-stat-value" style={{ color: 'var(--isp-success)' }}>
+                  {formatMinor(availBal, effectiveCurrency)}
+                </span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Pending (2 hrs)</span>
+                <span className="isp-profile-stat-value">{formatMinor(pendingBal, effectiveCurrency)}</span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">On hold</span>
+                <span className="isp-profile-stat-value">{formatMinor(heldBal, effectiveCurrency)}</span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Owed back</span>
+                <span className="isp-profile-stat-value" style={{ color: iouBal > 0n ? 'var(--isp-danger)' : undefined }}>
+                  {formatMinor(iouBal, effectiveCurrency)}
+                </span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Loan balance</span>
+                <span className="isp-profile-stat-value" style={{ color: loanBal > 0n ? 'var(--isp-warning)' : undefined }}>
+                  {formatMinor(loanBal, effectiveCurrency)}
+                </span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Can withdraw</span>
+                <span className="isp-profile-stat-value">{formatMinor(canWithdrawBal, effectiveCurrency)}</span>
+              </div>
+            </div>
+
+            <div className="isp-profile-actions">
+              {p.tier === 'FRANCHISE' && canTopup ? (
+                <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>
+                  Add Cash
+                </Button>
+              ) : null}
+              {p.tier !== 'SUB_DEALER' && canAdjust ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={p.tier === 'FRANCHISE' ? 'secondary' : 'primary'}
+                  onClick={() => {
+                    setTransferToId('');
+                    setWalletAction('transfer');
+                  }}
+                >
+                  {p.tier === 'FRANCHISE' ? 'Send to Dealer' : 'Send to Sub-Dealer'}
+                </Button>
+              ) : null}
+              <div className="isp-profile-actions-row">
+                {p.tier === 'FRANCHISE' && canAdjust ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={() => { setCreditKind('LOAN'); setWalletAction('admin-credit'); }}>
+                    Loan / Bonus
+                  </Button>
+                ) : null}
+                {canWithdraw ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>
+                    {p.tier === 'FRANCHISE' ? 'Withdraw' : 'Return up'}
+                  </Button>
+                ) : null}
+              </div>
+              <div className="isp-profile-actions-row">
+                {canUpdate ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setEditModalOpen(true)}>
+                    Edit
+                  </Button>
+                ) : null}
+                {canUpdate ? (
+                  p.status === 'ACTIVE' ? (
+                    <Button type="button" size="sm" variant="ghost" onClick={() => void handleToggleStatus('SUSPENDED')}>
+                      Pause
+                    </Button>
+                  ) : (
+                    <Button type="button" size="sm" onClick={() => void handleToggleStatus('ACTIVE')}>
+                      Activate
+                    </Button>
+                  )
+                ) : null}
+              </div>
+              {canUpdate && p.tier !== 'FRANCHISE' ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setReassignParentId(p.parentPartnerId ?? '');
+                    setReassignReason('');
+                    setReassignOpen(true);
+                  }}
+                >
+                  Change Parent
+                </Button>
+              ) : null}
+              {canUpdate ? (
+                <Button type="button" size="sm" variant="danger" onClick={() => void handleDeletePartner()}>
+                  Delete
+                </Button>
+              ) : null}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {p.tier === 'FRANCHISE' && canTopup ? (
-              <Button type="button" size="sm" onClick={() => setWalletAction('deposit')}>
-                Add Cash
-              </Button>
-            ) : null}
-            {p.tier === 'FRANCHISE' && canAdjust ? (
-              <Button type="button" size="sm" variant="secondary" onClick={() => { setCreditKind('LOAN'); setWalletAction('admin-credit'); }}>
-                Loan / Bonus
-              </Button>
-            ) : null}
-            {p.tier !== 'SUB_DEALER' && canAdjust ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setTransferToId('');
-                  setWalletAction('transfer');
-                }}
-              >
-                {p.tier === 'FRANCHISE' ? 'Send to Dealer' : 'Send to Sub-Dealer'}
-              </Button>
-            ) : null}
-            {canWithdraw ? (
-              <Button type="button" size="sm" variant="secondary" onClick={() => setWalletAction('withdraw')}>
-                {p.tier === 'FRANCHISE' ? 'Withdraw' : 'Return to Parent'}
-              </Button>
-            ) : null}
-            {canUpdate ? (
-              <Button type="button" size="sm" variant="secondary" onClick={() => setEditModalOpen(true)}>
-                Edit
-              </Button>
-            ) : null}
-            {canUpdate ? (
-              p.status === 'ACTIVE' ? (
-                <Button type="button" size="sm" variant="ghost" onClick={() => void handleToggleStatus('SUSPENDED')}>
-                  Pause
-                </Button>
-              ) : (
-                <Button type="button" size="sm" onClick={() => void handleToggleStatus('ACTIVE')}>
-                  Activate
-                </Button>
-              )
-            ) : null}
-            {canUpdate && p.tier !== 'FRANCHISE' ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setReassignParentId(p.parentPartnerId ?? '');
-                  setReassignReason('');
-                  setReassignOpen(true);
-                }}
-              >
-                Change Parent
-              </Button>
-            ) : null}
-            {canUpdate ? (
-              <Button type="button" size="sm" variant="danger" onClick={() => void handleDeletePartner()}>
-                Delete
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      </Card>
 
-      {/* Always-visible KPI Strip */}
-      <div className="isp-grid" style={{ marginTop: 14 }}>
-        <Card>
-          <div className="isp-detail-label">Ready to Use</div>
-          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: 'var(--isp-success)' }}>
-            {p.wallet ? formatMinor(p.wallet.availableBalanceMinor, p.wallet.currency) : '—'}
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>
-            Pending (2 hrs): {formatMinor(p.wallet?.pendingBalanceMinor ?? '0', p.wallet?.currency)} · On Hold: {formatMinor(p.wallet?.heldBalanceMinor ?? '0', p.wallet?.currency)}
-          </div>
-        </Card>
-        <Card>
-          <div className="isp-detail-label">Owed Back</div>
-          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: hasIou ? 'var(--isp-danger)' : undefined }}>
-            {p.wallet ? formatMinor(p.wallet.iouBalanceMinor, p.wallet.currency) : formatMinor('0', effectiveCurrency)}
-          </div>
-          <div style={{ fontSize: 12, color: hasIou ? 'var(--isp-danger)' : 'var(--isp-muted)', marginTop: 2 }}>
-            {hasIou
-              ? 'Withdrawals paused until cleared'
-              : bigIntOrZero(p.wallet?.loanBalanceMinor) > 0n
-                ? `Loan Balance: ${formatMinor(p.wallet?.loanBalanceMinor, p.wallet?.currency)}`
-                : 'No amount owed'}
-          </div>
-        </Card>
-        {childTier ? (
-          <Card>
-            <div className="isp-detail-label">Direct {tierLabel(childTier)}s</div>
-            <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{children.length}</div>
-            <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>Downline partners</div>
-          </Card>
-        ) : null}
-        <Card>
-          <div className="isp-detail-label">Direct Subscribers</div>
-          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{subscriberCount}</div>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>Assigned customers</div>
-        </Card>
-        <Card>
-          <div className="isp-detail-label">Active Package Rates</div>
-          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{assignmentCount}</div>
-          <div style={{ fontSize: 12, color: 'var(--isp-muted)', marginTop: 2 }}>Assigned packages</div>
-        </Card>
-      </div>
+          <nav className="isp-profile-jump" aria-label="Jump to section">
+            <a href="#sec-wallet"><span>Wallet &amp; history</span></a>
+            <a href="#sec-rates">
+              <span>Package rates</span>
+              <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{assignmentCount}</span>
+            </a>
+            {childTier ? (
+              <a href="#sec-downline">
+                <span>{tierLabel(childTier)}s</span>
+                <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{children.length}</span>
+              </a>
+            ) : null}
+            <a href="#sec-customers">
+              <span>Customers</span>
+              <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{subscriberCount}</span>
+            </a>
+            <a href="#sec-controls"><span>Permissions &amp; limits</span></a>
+            <a href="#sec-details"><span>Business details</span></a>
+            <a href="#sec-tax"><span>Tax settings</span></a>
+            {canReadAudit ? <a href="#sec-activity"><span>Activity log</span></a> : null}
+          </nav>
+        </aside>
 
-      <div style={{ marginTop: 14 }}>
-        <Tabs
-          activeId={tab}
-          onChange={setTab}
-          items={[
-            { id: 'overview', label: 'Overview' },
-            { id: 'downline', label: `Downline (${children.length})` },
-            { id: 'subscribers', label: `Subscribers (${subscriberCount})` },
-            { id: 'rates', label: 'Package Rates' },
-            { id: 'wallet', label: 'Wallet' },
-            { id: 'controls', label: 'Permissions & Limits' },
-            { id: 'tax', label: `Tax Config${p.hasTaxOverride ? ' *' : ''}` },
-            ...(canReadAudit ? [{ id: 'activity', label: 'Activity' }] : []),
-          ]}
-        />
-      </div>
-
-      {tab === 'overview' ? (
+        {/* Main Scrollable Stream */}
+        <div className="isp-profile-stream">
+      <details id="sec-details" className="isp-profile-collapse">
+        <summary>
+          <span>Business details &amp; notes</span>
+          <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
+        </summary>
         <div style={{ display: 'grid', gap: 14 }}>
           <Card>
             <h2 style={{ margin: '0 0 12px', fontSize: 15 }}>Business Identity &amp; Hierarchy</h2>
@@ -859,24 +877,12 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             </Card>
           ) : null}
         </div>
-      ) : null}
+      </details>
 
-      <PartnerFormModal
-        open={editModalOpen}
-        mode="edit"
-        partner={p}
-        parentOptionsSource={allPartnersQuery.data ?? []}
-        currency={effectiveCurrency}
-        canReadBranches={canReadBranches}
-        canReadStaff={canReadStaff}
-        onClose={() => setEditModalOpen(false)}
-        onSaved={async () => {
-          await qc.invalidateQueries({ queryKey: ['partners'] });
-          await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
-        }}
-      />
-
-      {tab === 'downline' ? (
+      <section id="sec-downline" className="isp-profile-section">
+        <div className="isp-profile-section-head">
+          <h2 className="isp-profile-section-title">Downline partners ({children.length})</h2>
+        </div>
         <div>
           {canCreate && childTier ? (
             (() => {
@@ -966,16 +972,19 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
             ]}
           />
         </div>
-      ) : null}
+      </section>
 
-      {tab === 'subscribers' ? (
-        subsQuery.isError ? (
+      <section id="sec-customers" className="isp-profile-section">
+        <div className="isp-profile-section-head">
+          <h2 className="isp-profile-section-title">Assigned customers ({subscriberCount})</h2>
+        </div>
+      {subsQuery.isError ? (
           <ErrorState message="Could not load assigned subscribers." onRetry={() => void subsQuery.refetch()} />
         ) : (
           <Table
             loading={subsQuery.isLoading}
             rows={subsQuery.data ?? []}
-            emptyText="No subscribers assigned to this partner yet. Assign from Subscribers → New Subscriber or Subscriber 360° Edit."
+            emptyText="No customers assigned to this partner yet."
             columns={[
               {
                 key: 'ref',
@@ -988,15 +997,18 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               },
               { key: 'name', header: 'Name', render: (s) => s.displayName },
               { key: 'phone', header: 'Phone', render: (s) => s.phone },
-              { key: 'services', header: 'Services', render: (s) => s.serviceCount },
+              { key: 'services', header: 'Plans', render: (s) => s.serviceCount },
               { key: 'status', header: 'Status', render: (s) => <Badge tone={s.status === 'ACTIVE' ? 'success' : 'neutral'}>{s.status}</Badge> },
             ]}
           />
-        )
-      ) : null}
+        )}
+      </section>
 
-      {tab === 'rates' ? (
-        assignmentsQuery.isError ? (
+      <section id="sec-rates" className="isp-profile-section">
+        <div className="isp-profile-section-head">
+          <h2 className="isp-profile-section-title">Package rates ({assignmentCount})</h2>
+        </div>
+      {assignmentsQuery.isError ? (
           <ErrorState message="Could not load rate assignments." onRetry={() => void assignmentsQuery.refetch()} />
         ) : (
           <Card>
@@ -1145,11 +1157,14 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               </form>
             ) : null}
           </Card>
-        )
-      ) : null}
+        )}
+      </section>
 
-      {tab === 'wallet' ? (
-        walletQuery.isError ? (
+      <section id="sec-wallet" className="isp-profile-section">
+        <div className="isp-profile-section-head">
+          <h2 className="isp-profile-section-title">Wallet &amp; history</h2>
+        </div>
+      {walletQuery.isError ? (
           <ErrorState message="Could not load wallet." onRetry={() => void walletQuery.refetch()} />
         ) : walletQuery.isLoading || !walletQuery.data ? (
           <LoadingState />
@@ -1313,11 +1328,11 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               </div>
             );
           })()
-        )
-      ) : null}
+        )}
+      </section>
 
-      {tab === 'controls' ? (
-        controlsQuery.isError ? (
+      <section id="sec-controls" className="isp-profile-section">
+      {controlsQuery.isError ? (
           <ErrorState message="Could not load partner permissions & limits." onRetry={() => void controlsQuery.refetch()} />
         ) : controlsQuery.isLoading ? (
           <LoadingState />
@@ -1600,11 +1615,15 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               ) : null}
             </form>
           </Card>
-        )
-      ) : null}
+        )}
+      </section>
 
-      {tab === 'tax' ? (
-        taxQuery.isError ? (
+      <details id="sec-tax" className="isp-profile-collapse">
+        <summary>
+          <span>Tax settings{p.hasTaxOverride ? ' (custom override)' : ''}</span>
+          <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
+        </summary>
+      {taxQuery.isError ? (
           <ErrorState message="Could not load tax configuration." onRetry={() => void taxQuery.refetch()} />
         ) : taxQuery.isLoading || !taxQuery.data ? (
           <LoadingState />
@@ -1732,26 +1751,49 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               </form>
             )}
           </Card>
-        )
-      ) : null}
+        )}
+      </details>
 
-      {tab === 'activity' && canReadAudit ? (
-        auditQuery.isError ? (
-          <ErrorState message="Could not load partner activity." onRetry={() => void auditQuery.refetch()} />
-        ) : (
-          <Table
-            loading={auditQuery.isLoading}
-            rows={auditQuery.data ?? []}
-            emptyText="No audit activity recorded for this partner yet."
-            columns={[
-              { key: 'time', header: 'Time', render: (a) => new Date(a.createdAt).toLocaleString() },
-              { key: 'actor', header: 'Actor', render: (a) => <Badge tone="neutral">{a.actorType}</Badge> },
-              { key: 'action', header: 'Action', render: (a) => <strong>{a.action}</strong> },
-              { key: 'out', header: 'Outcome', render: (a) => <Badge tone={a.outcome === 'SUCCESS' ? 'success' : 'danger'}>{a.outcome}</Badge> },
-            ]}
-          />
-        )
+      {canReadAudit ? (
+        <details id="sec-activity" className="isp-profile-collapse">
+          <summary>
+            <span>Activity log</span>
+            <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
+          </summary>
+          {auditQuery.isError ? (
+            <ErrorState message="Could not load partner activity." onRetry={() => void auditQuery.refetch()} />
+          ) : (
+            <Table
+              loading={auditQuery.isLoading}
+              rows={auditQuery.data ?? []}
+              emptyText="No activity recorded for this partner yet."
+              columns={[
+                { key: 'time', header: 'Date & time', render: (a) => new Date(a.createdAt).toLocaleString() },
+                { key: 'actor', header: 'Who', render: (a) => <Badge tone="neutral">{a.actorType === 'PLATFORM_OWNER' ? 'Platform owner' : 'Staff'}</Badge> },
+                { key: 'action', header: 'What happened', render: (a) => <strong>{a.action.replace(/[._]/g, ' ')}</strong> },
+                { key: 'out', header: 'Result', render: (a) => <Badge tone={a.outcome === 'SUCCESS' ? 'success' : 'danger'}>{a.outcome === 'SUCCESS' ? 'Succeeded' : 'Blocked'}</Badge> },
+              ]}
+            />
+          )}
+        </details>
       ) : null}
+        </div>
+      </div>
+
+      <PartnerFormModal
+        open={editModalOpen}
+        mode="edit"
+        partner={p}
+        parentOptionsSource={allPartnersQuery.data ?? []}
+        currency={effectiveCurrency}
+        canReadBranches={canReadBranches}
+        canReadStaff={canReadStaff}
+        onClose={() => setEditModalOpen(false)}
+        onSaved={async () => {
+          await qc.invalidateQueries({ queryKey: ['partners'] });
+          await qc.invalidateQueries({ queryKey: ['audit', 'partner', id] });
+        }}
+      />
 
       {/* Create Downline Partner Modal */}
       <Modal open={childOpen} title={childTier ? `Add ${tierLabel(childTier)} under ${p.name}` : 'Add Downline'} onClose={() => setChildOpen(false)}>

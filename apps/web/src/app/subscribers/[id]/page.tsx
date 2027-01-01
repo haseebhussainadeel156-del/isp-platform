@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, Tabs, useToast } from '@isp/ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Input, LoadingState, Modal, Select, Table, useToast } from '@isp/ui';
 import { AppShell } from '@/components/AppShell';
 import { api } from '@/lib/api';
 import { bigIntOrZero, formatMinor, parseMoneyToMinor } from '@/lib/money';
@@ -155,7 +155,6 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
   const qc = useQueryClient();
   const toast = useToast();
   const canAssignCollector = perms.has('identity.user.read');
-  const [tab, setTab] = React.useState('overview');
   const [noteBody, setNoteBody] = React.useState('');
 
   // Edit subscriber modal
@@ -734,200 +733,162 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
     setEditOpen(true);
   }
 
+  const dueMinor = bigIntOrZero(p.billing.openDueMinor);
+  const nextExpiry = p.services
+    .filter((s) => s.currentPeriodEnd && s.status !== 'TERMINATED')
+    .map((s) => s.currentPeriodEnd!)
+    .sort()[0];
+
   return (
     <div>
-      <div style={{ marginBottom: 10, fontSize: 13 }}>
-        <Link href="/subscribers" style={{ color: 'var(--isp-primary)' }}>
-          ← Back to Subscribers
+      <div style={{ marginBottom: 12, fontSize: 13 }}>
+        <Link href="/subscribers" style={{ color: 'var(--isp-primary)', fontWeight: 600 }}>
+          ← Back to Customers
         </Link>
       </div>
 
-      <Card>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <h1 style={{ margin: 0, fontSize: 22 }}>{p.header.displayName}</h1>
-              <Badge tone="neutral">{p.header.reference}</Badge>
+      <div className="isp-profile-layout">
+        {/* Sticky Left Summary Rail */}
+        <aside className="isp-profile-rail">
+          <div className="isp-profile-identity">
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <h1 style={{ margin: 0, fontSize: 20, wordBreak: 'break-word' }}>{p.header.displayName}</h1>
+                <div style={{ fontSize: 12.5, color: 'var(--isp-muted)', marginTop: 2 }}>{p.header.reference}</div>
+              </div>
               <Badge tone={p.header.status === 'ACTIVE' ? 'success' : p.header.status === 'SUSPENDED' ? 'warning' : p.header.status === 'TERMINATED' ? 'danger' : 'info'}>
                 {subStatusLabel(p.header.status)}
               </Badge>
             </div>
-            <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 6 }}>
-              {p.header.phone}
-              {p.header.email ? ` · ${p.header.email}` : ''}
-              {p.header.branch ? ` · ${p.header.branch.name}` : ''}
-              {p.header.area ? ` · ${p.header.area.name}` : ''}
-            </div>
-          </div>
 
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {perms.has('billing.payment.create') ? (
-              <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
-                Record Payment
-              </Button>
-            ) : null}
-            {perms.has('subscriber.subscriber.update')
-              ? p.header.allowedCommands.map((cmd) => (
-                  <Button
-                    key={cmd}
-                    type="button"
-                    size="sm"
-                    variant={cmd === 'TERMINATE' ? 'danger' : cmd === 'ACTIVATE' || cmd === 'RECONNECT' ? 'primary' : 'secondary'}
-                    onClick={() => void runAccountCommand(cmd)}
-                  >
-                    {cmd === 'ACTIVATE'
-                      ? 'Activate'
-                      : cmd === 'RECONNECT'
-                        ? p.header.status === 'TERMINATED'
-                          ? 'Reopen Account'
-                          : 'Reconnect'
-                        : cmd === 'SUSPEND'
-                          ? 'Pause'
-                          : 'Close Account'}
-                  </Button>
-                ))
-              : null}
-            {perms.has('subscriber.subscriber.update') && allowEditCustomer ? (
-              <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
-                Edit
-              </Button>
-            ) : null}
-            {perms.has('subscriber.subscriber.update') && allowDeleteCustomer ? (
-              <Button type="button" size="sm" variant="danger" onClick={() => void handleDeleteSubscriber()}>
-                Delete
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      </Card>
-
-      {(() => {
-        const dueMinor = bigIntOrZero(p.billing.openDueMinor);
-        const nextExpiry = p.services
-          .filter((s) => s.currentPeriodEnd && s.status !== 'TERMINATED')
-          .map((s) => s.currentPeriodEnd!)
-          .sort()[0];
-        return (
-          <div className="isp-grid" style={{ marginTop: 14 }}>
-            <Card>
-              <div className="isp-detail-label">Account Status</div>
-              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4 }}>{subStatusLabel(p.header.status)}</div>
-              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>{subTypeLabel(p.header.type)}</div>
-            </Card>
-            <Card>
-              <div className="isp-detail-label">Amount Due</div>
-              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4, color: dueMinor > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
-                {formatMinor(dueMinor, tenantCurrency)}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>{dueMinor > 0n ? 'Open unpaid balance' : 'All caught up'}</div>
-            </Card>
-            <Card>
-              <div className="isp-detail-label">Services</div>
-              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4 }}>{p.header.serviceSummary.active} active</div>
-              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>
-                {p.header.serviceSummary.total} total{p.header.serviceSummary.pending > 0 ? ` · ${p.header.serviceSummary.pending} waiting` : ''}
-              </div>
-            </Card>
-            <Card>
-              <div className="isp-detail-label">Next Expiry</div>
-              <div style={{ fontSize: 19, fontWeight: 700, marginTop: 4 }}>
-                {nextExpiry ? new Date(nextExpiry).toLocaleDateString() : '—'}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>{nextExpiry ? 'Earliest active plan' : 'No active expiry date'}</div>
-            </Card>
-            <Card>
-              <div className="isp-detail-label">Partner</div>
-              <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
+            <div className="isp-profile-meta">
+              <div>{p.header.phone}</div>
+              {p.header.email ? <div>{p.header.email}</div> : null}
+              {p.header.branch || p.header.area ? (
+                <div>{[p.header.branch?.name, p.header.area?.name].filter(Boolean).join(' · ')}</div>
+              ) : null}
+              <div>
+                Partner:{' '}
                 {p.header.partner ? (
-                  <Link href={`/partners/${p.header.partner.id}`} style={{ color: 'var(--isp-primary)' }}>
+                  <Link href={`/partners/${p.header.partner.id}`} style={{ fontWeight: 600 }}>
                     {p.header.partner.name}
                   </Link>
                 ) : (
-                  'Direct Company'
+                  <strong style={{ color: 'var(--isp-text)' }}>Direct company</strong>
                 )}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--isp-muted)', marginTop: 2 }}>
-                {p.header.partner ? p.header.partner.tier.replace(/_/g, ' ') : 'Managed directly'}
+            </div>
+
+            <div className="isp-profile-stats">
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Amount due</span>
+                <span className="isp-profile-stat-value" style={{ color: dueMinor > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
+                  {formatMinor(dueMinor, tenantCurrency)}
+                </span>
               </div>
-            </Card>
-          </div>
-        );
-      })()}
-
-      <div style={{ marginTop: 14 }}>
-        <Tabs
-          activeId={tab}
-          onChange={setTab}
-          items={[
-            { id: 'overview', label: 'Overview' },
-            { id: 'services', label: `Services (${p.services.length})` },
-            { id: 'billing', label: 'Billing & Payments' },
-            { id: 'documents', label: `Documents (${p.documents.length})` },
-            { id: 'notes', label: `Notes (${p.notes.length})` },
-            { id: 'activity', label: 'Activity' },
-            { id: 'usage', label: 'Usage' },
-            { id: 'tickets', label: 'Tickets' },
-          ]}
-        />
-      </div>
-
-      {tab === 'overview' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
-          <Card>
-            <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Contact & Identity</h3>
-            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
-              <div><strong>Type:</strong> {subTypeLabel(p.header.type)}</div>
-              <div><strong>Legal Name:</strong> {ov.legalName || '—'}</div>
-              <div><strong>Company:</strong> {ov.companyName || '—'}</div>
-              <div><strong>Primary Phone:</strong> {p.header.phone}</div>
-              <div><strong>Secondary Phone:</strong> {ov.secondaryPhone || '—'}</div>
-              <div><strong>Email:</strong> {p.header.email || '—'}</div>
-              <div><strong>ID:</strong> {ov.identityType || ov.identityNumber ? `${ov.identityType ?? ''} ${ov.identityNumber ?? ''}`.trim() : '—'} {ov.identityVerified ? <Badge tone="success">Verified</Badge> : null}</div>
-            </div>
-          </Card>
-
-          <Card>
-            <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Location & Addresses</h3>
-            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
-              <div><strong>Branch:</strong> {p.header.branch ? `${p.header.branch.name} (${p.header.branch.code})` : '—'}</div>
-              <div><strong>Area:</strong> {p.header.area ? `${p.header.area.name} (${p.header.area.code})` : '—'}</div>
-              <div><strong>Install Address:</strong> {formatAddr(ov.installAddress)}</div>
-              <div><strong>Billing Address:</strong> {formatAddr(ov.billingAddress)}</div>
-            </div>
-          </Card>
-
-          <Card>
-            <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>Commercial & Billing Terms</h3>
-            <div style={{ fontSize: 13, display: 'grid', gap: 6 }}>
-              <div><strong>Billing Type:</strong> <Badge tone="info">{ov.billingType === 'POSTPAID' ? 'Pay Later (Postpaid)' : 'Pay First (Prepaid)'}</Badge></div>
-              <div><strong>Tax Exempt:</strong> {ov.taxExempt ? <Badge tone="warning">Yes</Badge> : 'No'}</div>
-              <div><strong>Payment Terms:</strong> {ov.creditTermsDays ?? 0} day(s)</div>
-              <div><strong>Security Deposit:</strong> {formatMinor(ov.depositMinor ?? '0', tenantCurrency)}</div>
-              <div><strong>Source:</strong> {ov.acquisitionSource || '—'}</div>
-              <div>
-                <strong>Tags:</strong>{' '}
-                {(ov.tags ?? []).length > 0 ? (ov.tags ?? []).map((tg) => <Badge key={tg} tone="neutral">{tg}</Badge>) : '—'}
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Active plans</span>
+                <span className="isp-profile-stat-value">
+                  {p.header.serviceSummary.active} / {p.header.serviceSummary.total}
+                </span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Next expiry</span>
+                <span className="isp-profile-stat-value" style={{ fontSize: 13.5 }}>
+                  {nextExpiry ? new Date(nextExpiry).toLocaleDateString() : '—'}
+                </span>
+              </div>
+              <div className="isp-profile-stat">
+                <span className="isp-profile-stat-label">Billing</span>
+                <span className="isp-profile-stat-value" style={{ fontSize: 13.5 }}>
+                  {ov.billingType === 'POSTPAID' ? 'Pay later' : 'Prepaid'}
+                </span>
               </div>
             </div>
-          </Card>
-        </div>
-      ) : null}
 
-      {tab === 'services' ? (
-        <div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-            {perms.has('subscriber.service.activate') && allowSetPackage ? (
-              <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
-                + Add Service
-              </Button>
-            ) : null}
+            <div className="isp-profile-actions">
+              {perms.has('billing.payment.create') ? (
+                <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
+                  Record Payment
+                </Button>
+              ) : null}
+              {perms.has('subscriber.subscriber.update')
+                ? p.header.allowedCommands.map((cmd) => (
+                    <Button
+                      key={cmd}
+                      type="button"
+                      size="sm"
+                      variant={cmd === 'TERMINATE' ? 'danger' : cmd === 'ACTIVATE' || cmd === 'RECONNECT' ? 'primary' : 'secondary'}
+                      onClick={() => void runAccountCommand(cmd)}
+                    >
+                      {cmd === 'ACTIVATE'
+                        ? 'Activate account'
+                        : cmd === 'RECONNECT'
+                          ? p.header.status === 'TERMINATED'
+                            ? 'Reopen account'
+                            : 'Reconnect'
+                          : cmd === 'SUSPEND'
+                            ? 'Pause account'
+                            : 'Close account'}
+                    </Button>
+                  ))
+                : null}
+              <div className="isp-profile-actions-row">
+                {perms.has('subscriber.subscriber.update') && allowEditCustomer ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={openEditModal}>
+                    Edit
+                  </Button>
+                ) : null}
+                {perms.has('subscriber.subscriber.update') && allowDeleteCustomer ? (
+                  <Button type="button" size="sm" variant="danger" onClick={() => void handleDeleteSubscriber()}>
+                    Delete
+                  </Button>
+                ) : null}
+              </div>
+            </div>
           </div>
 
-          {p.services.length === 0 ? (
-            <EmptyState message="No services attached yet. Click + Add Service above to assign a package, then activate or renew it." />
-          ) : (
-            <div style={{ display: 'grid', gap: 12 }}>
-              {p.services.map((s) => (
+          <nav className="isp-profile-jump" aria-label="Jump to section">
+            <a href="#sec-plans">
+              <span>Internet plans</span>
+              <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{p.services.length}</span>
+            </a>
+            <a href="#sec-billing">
+              <span>Bills &amp; payments</span>
+              <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{(p.billing.invoices?.length ?? 0) + (p.billing.payments?.length ?? 0)}</span>
+            </a>
+            <a href="#sec-notes">
+              <span>Notes &amp; documents</span>
+              <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{p.notes.length + p.documents.length}</span>
+            </a>
+            <a href="#sec-details">
+              <span>Customer details</span>
+            </a>
+            <a href="#sec-activity">
+              <span>Activity log</span>
+              <span style={{ color: 'var(--isp-muted)', fontSize: 12 }}>{p.activity.length}</span>
+            </a>
+          </nav>
+        </aside>
+
+        {/* Main Scrollable Stream */}
+        <div className="isp-profile-stream">
+          {/* 1. Internet Plans (Services) */}
+          <section id="sec-plans" className="isp-profile-section">
+            <div className="isp-profile-section-head">
+              <h2 className="isp-profile-section-title">Internet plans ({p.services.length})</h2>
+              {perms.has('subscriber.service.activate') && allowSetPackage ? (
+                <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
+                  + Assign package
+                </Button>
+              ) : null}
+            </div>
+
+            {p.services.length === 0 ? (
+              <EmptyState message="No internet plan assigned yet. Click + Assign package to add one and activate it." />
+            ) : (
+              <div style={{ display: 'grid', gap: 12 }}>
+                {p.services.map((s) => (
                 <Card key={s.id}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
                     <div>
@@ -1052,15 +1013,19 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
         </div>
       ) : null}
 
-      {tab === 'billing' ? (
-        <div style={{ display: 'grid', gap: 12 }}>
-          <Card>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          </section>
+
+          {/* 2. Bills & Payments */}
+          <section id="sec-billing" className="isp-profile-section">
+            <div className="isp-profile-section-head">
               <div>
-                <strong>Amount Due:</strong>{' '}
-                <span style={{ fontWeight: 700, color: bigIntOrZero(p.billing.openDueMinor) > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
-                  {formatMinor(p.billing.openDueMinor ?? '0', tenantCurrency)}
-                </span>
+                <h2 className="isp-profile-section-title">Bills &amp; payments</h2>
+                <div style={{ fontSize: 13, color: 'var(--isp-muted)', marginTop: 2 }}>
+                  Amount due:{' '}
+                  <strong style={{ color: dueMinor > 0n ? 'var(--isp-danger)' : 'var(--isp-success)' }}>
+                    {formatMinor(dueMinor, tenantCurrency)}
+                  </strong>
+                </div>
               </div>
               {perms.has('billing.payment.create') ? (
                 <Button type="button" size="sm" onClick={() => setPayOpen(true)}>
@@ -1068,95 +1033,156 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                 </Button>
               ) : null}
             </div>
-          </Card>
-          {(!p.billing.invoices?.length && !p.billing.payments?.length) ? (
-            <EmptyState message="No bills or payments recorded yet." />
-          ) : (
-            <>
-              <Table
-                rows={p.billing.invoices ?? []}
-                emptyText="No bills yet."
-                columns={[
-                  { key: 'num', header: 'Bill #', render: (i) => <strong>{i.invoiceNumber}</strong> },
-                  {
-                    key: 'status',
-                    header: 'Status',
-                    render: (i) => (
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        <Badge tone={i.status === 'PAID' ? 'success' : i.status === 'VOID' ? 'neutral' : 'warning'}>{invStatusLabel(i.status)}</Badge>
-                        {i.arising === 'TRUST_ACTIVATION' ? <Badge tone="info">Trust</Badge> : null}
-                      </div>
-                    ),
-                  },
-                  { key: 'total', header: 'Total', render: (i) => formatMinor(i.totalAmountMinor, i.currency) },
-                  { key: 'due', header: 'Due Date', render: (i) => new Date(i.dueDate).toLocaleDateString() },
-                ]}
-              />
-              <Table
-                rows={p.billing.payments ?? []}
-                emptyText="No payments yet."
-                columns={[
-                  { key: 'rcp', header: 'Receipt #', render: (pm) => <strong>{pm.receiptNumber}</strong> },
-                  { key: 'method', header: 'Method', render: (pm) => payMethodLabel(pm.method) },
-                  { key: 'amt', header: 'Amount', render: (pm) => formatMinor(pm.amountMinor, pm.currency) },
-                  { key: 'date', header: 'Date', render: (pm) => new Date(pm.paymentDate).toLocaleDateString() },
-                ]}
-              />
-            </>
-          )}
+            {(!p.billing.invoices?.length && !p.billing.payments?.length) ? (
+              <EmptyState message="No bills or payments recorded yet." />
+            ) : (
+              <div className="isp-profile-split">
+                <div>
+                  <h3 style={{ margin: '0 0 8px', fontSize: 13.5, color: 'var(--isp-muted)' }}>Bills</h3>
+                  <Table
+                    rows={p.billing.invoices ?? []}
+                    emptyText="No bills yet."
+                    columns={[
+                      { key: 'num', header: 'Bill #', render: (i) => <strong>{i.invoiceNumber}</strong> },
+                      {
+                        key: 'status',
+                        header: 'Status',
+                        render: (i) => (
+                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            <Badge tone={i.status === 'PAID' ? 'success' : i.status === 'VOID' ? 'neutral' : 'warning'}>{invStatusLabel(i.status)}</Badge>
+                            {i.arising === 'TRUST_ACTIVATION' ? <Badge tone="info">Trust</Badge> : null}
+                          </div>
+                        ),
+                      },
+                      { key: 'total', header: 'Total', render: (i) => formatMinor(i.totalAmountMinor, i.currency) },
+                      { key: 'due', header: 'Due', render: (i) => new Date(i.dueDate).toLocaleDateString() },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <h3 style={{ margin: '0 0 8px', fontSize: 13.5, color: 'var(--isp-muted)' }}>Payments</h3>
+                  <Table
+                    rows={p.billing.payments ?? []}
+                    emptyText="No payments yet."
+                    columns={[
+                      { key: 'rcp', header: 'Receipt #', render: (pm) => <strong>{pm.receiptNumber}</strong> },
+                      { key: 'method', header: 'Method', render: (pm) => payMethodLabel(pm.method) },
+                      { key: 'amt', header: 'Amount', render: (pm) => formatMinor(pm.amountMinor, pm.currency) },
+                      { key: 'date', header: 'Date', render: (pm) => new Date(pm.paymentDate).toLocaleDateString() },
+                    ]}
+                  />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 3. Notes & Documents */}
+          <section id="sec-notes" className="isp-profile-section">
+            <div className="isp-profile-section-head">
+              <h2 className="isp-profile-section-title">Notes &amp; documents</h2>
+            </div>
+            <div className="isp-profile-split">
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 13.5, color: 'var(--isp-muted)' }}>Notes ({p.notes.length})</h3>
+                {perms.has('subscriber.subscriber.update') ? (
+                  <form onSubmit={(e) => void handleAddNote(e)} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                    <div style={{ flex: 1 }}>
+                      <Input label="Add note" value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
+                    </div>
+                    <div style={{ alignSelf: 'end', paddingBottom: 13 }}>
+                      <Button type="submit" size="sm">Add</Button>
+                    </div>
+                  </form>
+                ) : null}
+                {p.notes.length === 0 ? (
+                  <EmptyState message="No notes yet." />
+                ) : (
+                  p.notes.map((n) => (
+                    <div key={n.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--isp-border)' }}>
+                      <div style={{ fontSize: 13.5 }}>{n.body}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--isp-muted)', marginTop: 2 }}>{new Date(n.createdAt).toLocaleString()}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div>
+                <h3 style={{ margin: '0 0 8px', fontSize: 13.5, color: 'var(--isp-muted)' }}>Documents ({p.documents.length})</h3>
+                <Table
+                  rows={p.documents}
+                  emptyText="No documents attached yet."
+                  columns={[
+                    { key: 'type', header: 'Type', render: (d) => d.docType },
+                    { key: 'label', header: 'Label', render: (d) => d.label },
+                    { key: 'ver', header: 'Status', render: (d) => <Badge tone={d.verified ? 'success' : 'neutral'}>{d.verified ? 'Verified' : 'Pending'}</Badge> },
+                  ]}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* 4. Customer Details (Collapsible) */}
+          <details id="sec-details" className="isp-profile-collapse">
+            <summary>
+              <span>Customer details &amp; address</span>
+              <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
+            </summary>
+            <div className="isp-detail-grid">
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Account type</span>
+                <span className="isp-detail-value">{subTypeLabel(p.header.type)}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Legal name</span>
+                <span className="isp-detail-value">{ov.legalName || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Company</span>
+                <span className="isp-detail-value">{ov.companyName || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Secondary phone</span>
+                <span className="isp-detail-value">{ov.secondaryPhone || '—'}</span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">ID</span>
+                <span className="isp-detail-value">
+                  {ov.identityType || ov.identityNumber ? `${ov.identityType ?? ''} ${ov.identityNumber ?? ''}`.trim() : '—'}{' '}
+                  {ov.identityVerified ? <Badge tone="success">Verified</Badge> : null}
+                </span>
+              </div>
+              <div className="isp-detail-item">
+                <span className="isp-detail-label">Security deposit</span>
+                <span className="isp-detail-value">{formatMinor(ov.depositMinor ?? '0', tenantCurrency)}</span>
+              </div>
+              <div className="isp-detail-item" style={{ gridColumn: '1 / -1' }}>
+                <span className="isp-detail-label">Install address</span>
+                <span className="isp-detail-value">{formatAddr(ov.installAddress)}</span>
+              </div>
+              <div className="isp-detail-item" style={{ gridColumn: '1 / -1' }}>
+                <span className="isp-detail-label">Billing address</span>
+                <span className="isp-detail-value">{formatAddr(ov.billingAddress)}</span>
+              </div>
+            </div>
+          </details>
+
+          {/* 5. Activity Log (Collapsible) */}
+          <details id="sec-activity" className="isp-profile-collapse">
+            <summary>
+              <span>Activity log ({p.activity.length})</span>
+              <span style={{ fontSize: 12, color: 'var(--isp-muted)', fontWeight: 500 }}>Click to expand</span>
+            </summary>
+            <Table
+              rows={p.activity}
+              emptyText="No activity yet."
+              columns={[
+                { key: 'action', header: 'What happened', render: (a) => <strong>{a.action.replace(/[._]/g, ' ')}</strong> },
+                { key: 'out', header: 'Result', render: (a) => <Badge tone={a.outcome === 'SUCCESS' ? 'success' : 'danger'}>{a.outcome === 'SUCCESS' ? 'Succeeded' : 'Blocked'}</Badge> },
+                { key: 'at', header: 'Date & time', render: (a) => new Date(a.createdAt).toLocaleString() },
+              ]}
+            />
+          </details>
         </div>
-      ) : null}
-
-      {tab === 'usage' ? <EmptyState message={p.usage.message} /> : null}
-      {tab === 'tickets' ? <EmptyState message={p.tickets.message} /> : null}
-
-      {tab === 'documents' ? (
-        <Table
-          rows={p.documents}
-          emptyText="No documents attached yet."
-          columns={[
-            { key: 'type', header: 'Type', render: (d) => d.docType },
-            { key: 'label', header: 'Label', render: (d) => d.label },
-            { key: 'ver', header: 'Status', render: (d) => <Badge tone={d.verified ? 'success' : 'neutral'}>{d.verified ? 'Verified' : 'Pending'}</Badge> },
-          ]}
-        />
-      ) : null}
-
-      {tab === 'notes' ? (
-        <Card>
-          {perms.has('subscriber.subscriber.update') ? (
-            <form onSubmit={(e) => void handleAddNote(e)} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-              <Input label="Add note" value={noteBody} onChange={(e) => setNoteBody(e.target.value)} />
-              <div style={{ alignSelf: 'end', paddingBottom: 12 }}>
-                <Button type="submit" size="sm">Add</Button>
-              </div>
-            </form>
-          ) : null}
-          {p.notes.length === 0 ? (
-            <EmptyState message="No notes yet." />
-          ) : (
-            p.notes.map((n) => (
-              <div key={n.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--isp-border)' }}>
-                <div>{n.body}</div>
-                <div style={{ fontSize: 11, color: 'var(--isp-muted)' }}>{new Date(n.createdAt).toLocaleString()}</div>
-              </div>
-            ))
-          )}
-        </Card>
-      ) : null}
-
-      {tab === 'activity' ? (
-        <Table
-          rows={p.activity}
-          emptyText="No audit activity yet."
-          columns={[
-            { key: 'action', header: 'Action', render: (a) => <strong>{a.action}</strong> },
-            { key: 'res', header: 'Resource', render: (a) => a.resourceType },
-            { key: 'out', header: 'Outcome', render: (a) => <Badge tone="info">{a.outcome}</Badge> },
-            { key: 'at', header: 'Time', render: (a) => new Date(a.createdAt).toLocaleString() },
-          ]}
-        />
-      ) : null}
+      </div>
 
       {/* Edit Subscriber Modal */}
       <Modal open={editOpen} title="Edit Subscriber Profile" onClose={() => setEditOpen(false)}>
