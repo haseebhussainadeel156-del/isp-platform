@@ -1040,7 +1040,7 @@ function PartnerProfileContent({ id, perms }: { id: string; perms: Set<string> }
               { key: 'status', header: 'Status', render: (s) => <Badge tone={s.status === 'ACTIVE' ? 'success' : 'neutral'}>{s.status}</Badge> },
             ]}
           />
-        ) : null}
+        )) : null}
       </section>
 
       <section id="sec-rates" className="isp-profile-section">
