@@ -431,7 +431,7 @@ function BranchDetailContent({
           <Table
             storageKey={`branch-settings-${branchId}`}
             loading={settingsQuery.isLoading}
-            rows={settingsQuery.data ?? []}
+            rows={(settingsQuery.data ?? []).map((s) => ({ ...s, id: s.key }))}
             emptyText="Using company default settings."
             columns={[
               { key: 'key', header: 'Setting', render: (r) => r.key },
