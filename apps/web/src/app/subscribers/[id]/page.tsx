@@ -1166,6 +1166,12 @@ function ProfileContent({
           </section>
 
           {/* 3. Notes & Documents */}
+          <CustomerEquipmentSection
+            subscriberId={id}
+            canRead={perms.has('inventory.stock.read')}
+            canManage={perms.has('inventory.stock.adjust')}
+          />
+
           <section id="sec-notes" className="isp-profile-section">
             <div className="isp-profile-section-head">
               <button
@@ -1878,6 +1884,237 @@ function ProfileContent({
         </form>
       </Modal>
     </div>
+  );
+}
+
+function CustomerEquipmentSection({
+  subscriberId,
+  canRead,
+  canManage,
+}: {
+  subscriberId: string;
+  canRead: boolean;
+  canManage: boolean;
+}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = React.useState(false);
+  const [mode, setMode] = React.useState<'CUSTOMER_OWN' | 'SOLD_TO_CUSTOMER' | 'PROVIDED_BY_ISP'>('PROVIDED_BY_ISP');
+  const [whId, setWhId] = React.useState('');
+  const [itemId, setItemId] = React.useState('');
+  const [serialId, setSerialId] = React.useState('');
+  const [extDesc, setExtDesc] = React.useState('');
+  const [extSerial, setExtSerial] = React.useState('');
+  const [qty, setQty] = React.useState('1');
+  const [saving, setSaving] = React.useState(false);
+
+  const [retTargetId, setRetTargetId] = React.useState<string | null>(null);
+  const [retOutcome, setRetOutcome] = React.useState<'RETURNED' | 'WRITTEN_OFF'>('RETURNED');
+  const [retWhId, setRetWhId] = React.useState('');
+  const [retReason, setRetReason] = React.useState('');
+
+  const eqQuery = useQuery({
+    queryKey: ['inventory', 'subscriber-equipment', subscriberId],
+    enabled: canRead,
+    queryFn: async () =>
+      (
+        await api.get<{
+          data: Array<{
+            id: string;
+            ownershipMode: string;
+            status: string;
+            quantity: number;
+            externalDescription: string | null;
+            externalSerial: string | null;
+            item: { name: string; sku: string } | null;
+            serialAsset: { serialNumber: string } | null;
+          }>;
+        }>(`/inventory/subscribers/${subscriberId}/equipment`)
+      ).data,
+  });
+
+  const whQuery = useQuery({
+    queryKey: ['inventory', 'warehouses', 'for-sub-eq'],
+    enabled: (open || Boolean(retTargetId)) && canManage,
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; code: string }> }>('/inventory/warehouses')).data,
+  });
+
+  const itemsQuery = useQuery({
+    queryKey: ['inventory', 'items', 'for-sub-eq'],
+    enabled: open && canManage && mode !== 'CUSTOMER_OWN',
+    queryFn: async () =>
+      (await api.get<{ data: Array<{ id: string; name: string; sku: string; trackingMode: string }> }>('/inventory/items')).data,
+  });
+
+  const serialsQuery = useQuery({
+    queryKey: ['inventory', 'serials', 'for-sub-eq', whId],
+    enabled: open && canManage && mode !== 'CUSTOMER_OWN' && Boolean(whId),
+    queryFn: async () =>
+      (
+        await api.get<{ data: Array<{ id: string; serialNumber: string; itemId?: string; status: string; item: { sku: string; name: string } }> }>(
+          `/inventory/serials?warehouseId=${whId}`,
+        )
+      ).data,
+  });
+
+  if (!canRead) return null;
+
+  const rows = eqQuery.data ?? [];
+  const selectedItem = (itemsQuery.data ?? []).find((i) => i.id === itemId);
+  const availSerials = (serialsQuery.data ?? []).filter(
+    (s) => s.status === 'IN_STOCK' && (!selectedItem || s.item.sku === selectedItem.sku),
+  );
+
+  async function handleAssign(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.post('/inventory/equipment/assign', {
+        subscriberId,
+        ownershipMode: mode,
+        ...(mode === 'CUSTOMER_OWN'
+          ? { externalDescription: extDesc.trim() || 'Customer-owned device', externalSerial: extSerial.trim() || null }
+          : {
+              warehouseId: whId,
+              itemId,
+              quantity: Number(qty) || 1,
+              ...(selectedItem?.trackingMode === 'SERIAL' ? { serialAssetId: serialId } : {}),
+            }),
+      });
+      setOpen(false);
+      await qc.invalidateQueries({ queryKey: ['inventory', 'subscriber-equipment', subscriberId] });
+      toast.push('Equipment assigned.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not assign equipment.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleResolveReturn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!retTargetId) return;
+    setSaving(true);
+    try {
+      await api.post(`/inventory/equipment/${retTargetId}/resolve`, {
+        outcome: retOutcome,
+        ...(retOutcome === 'RETURNED' ? { warehouseId: retWhId, condition: 'GOOD' } : {}),
+        reason: retReason.trim(),
+      });
+      setRetTargetId(null);
+      setRetReason('');
+      await qc.invalidateQueries({ queryKey: ['inventory', 'subscriber-equipment', subscriberId] });
+      toast.push(retOutcome === 'RETURNED' ? 'Marked returned to store.' : 'Marked written off.', 'success');
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : 'Could not update equipment.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section id="sec-equipment" className="isp-profile-section">
+      <div className="isp-profile-section-head">
+        <h2 className="isp-profile-section-title">Equipment ({rows.length})</h2>
+        {canManage ? (
+          <Button type="button" size="sm" variant="secondary" onClick={() => setOpen(true)}>
+            + Assign Equipment
+          </Button>
+        ) : null}
+      </div>
+      {rows.length === 0 ? (
+        <EmptyState message="No router, ONU, or device assigned to this customer yet." />
+      ) : (
+        <div style={{ display: 'grid', gap: 10 }}>
+          {rows.map((r) => (
+            <Card key={r.id}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div>
+                  <strong>{r.item ? r.item.name : r.externalDescription ?? 'Customer device'}</strong>{' '}
+                  <Badge tone={r.ownershipMode === 'PROVIDED_BY_ISP' ? 'info' : r.ownershipMode === 'SOLD_TO_CUSTOMER' ? 'success' : 'neutral'}>
+                    {r.ownershipMode === 'PROVIDED_BY_ISP' ? 'Company-owned' : r.ownershipMode === 'SOLD_TO_CUSTOMER' ? 'Sold' : "Customer's own"}
+                  </Badge>{' '}
+                  <Badge tone={r.status === 'ASSIGNED' ? 'success' : 'neutral'}>{r.status}</Badge>
+                  <div style={{ fontSize: 12.5, color: 'var(--isp-muted)', marginTop: 4 }}>
+                    Serial: {r.serialAsset?.serialNumber ?? r.externalSerial ?? '—'} · Qty: {r.quantity}
+                  </div>
+                </div>
+                {canManage && r.status === 'ASSIGNED' && r.ownershipMode === 'PROVIDED_BY_ISP' ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setRetTargetId(r.id)}>
+                    Mark Returned / Lost
+                  </Button>
+                ) : null}
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <Modal open={open} title="Assign Equipment" onClose={() => setOpen(false)}>
+        <form onSubmit={(e) => void handleAssign(e)}>
+          <Select
+            label="Ownership"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as 'CUSTOMER_OWN' | 'SOLD_TO_CUSTOMER' | 'PROVIDED_BY_ISP')}
+            options={[
+              { value: 'PROVIDED_BY_ISP', label: 'Company-owned (return on cancel)' },
+              { value: 'SOLD_TO_CUSTOMER', label: 'Sold to customer' },
+              { value: 'CUSTOMER_OWN', label: "Customer's own device (no stock impact)" },
+            ]}
+          />
+          {mode === 'CUSTOMER_OWN' ? (
+            <>
+              <Input label="Device description" placeholder="e.g. TP-Link Archer C6" value={extDesc} onChange={(e) => setExtDesc(e.target.value)} />
+              <Input label="Serial number (optional)" value={extSerial} onChange={(e) => setExtSerial(e.target.value)} />
+            </>
+          ) : (
+            <>
+              <Select label="Store / Van *" required value={whId} onChange={(e) => { setWhId(e.target.value); setSerialId(''); }} options={[
+                { value: '', label: 'Select store…' },
+                ...(whQuery.data ?? []).map((w) => ({ value: w.id, label: `${w.name} (${w.code})` })),
+              ]} />
+              <Select label="Item *" required value={itemId} onChange={(e) => { setItemId(e.target.value); setSerialId(''); }} options={[
+                { value: '', label: 'Select item…' },
+                ...(itemsQuery.data ?? []).map((i) => ({ value: i.id, label: `${i.name} (${i.sku})` })),
+              ]} />
+              {selectedItem?.trackingMode === 'SERIAL' ? (
+                <Select label="Serial unit *" required value={serialId} onChange={(e) => setSerialId(e.target.value)} options={[
+                  { value: '', label: 'Select serial…' },
+                  ...availSerials.map((s) => ({ value: s.id, label: s.serialNumber })),
+                ]} />
+              ) : (
+                <Input label="Quantity" type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} />
+              )}
+            </>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="submit" loading={saving}>Assign</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(retTargetId)} title="Confirm Equipment Return / Loss" onClose={() => setRetTargetId(null)}>
+        <form onSubmit={(e) => void handleResolveReturn(e)}>
+          <Select label="Outcome" value={retOutcome} onChange={(e) => setRetOutcome(e.target.value as 'RETURNED' | 'WRITTEN_OFF')} options={[
+            { value: 'RETURNED', label: 'Physically returned to store' },
+            { value: 'WRITTEN_OFF', label: 'Unrecovered / lost (write off)' },
+          ]} />
+          {retOutcome === 'RETURNED' ? (
+            <Select label="Receive into store *" required value={retWhId} onChange={(e) => setRetWhId(e.target.value)} options={[
+              { value: '', label: 'Select store…' },
+              ...(whQuery.data ?? []).map((w) => ({ value: w.id, label: `${w.name} (${w.code})` })),
+            ]} />
+          ) : null}
+          <Input label="Note / reason *" required placeholder="e.g. Collected by technician" value={retReason} onChange={(e) => setRetReason(e.target.value)} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setRetTargetId(null)}>Cancel</Button>
+            <Button type="submit" loading={saving}>Confirm</Button>
+          </div>
+        </form>
+      </Modal>
+    </section>
   );
 }
 

@@ -121,6 +121,7 @@ export function AppShell({ children }: { children: (me: MePayload) => React.Reac
       items: [
         { href: '/billing', label: 'Bills', show: inTenant && perms.has('billing.invoice.read') },
         { href: '/payments', label: t.nav.payments, show: inTenant && perms.has('billing.payment.read') },
+        { href: '/inventory', label: 'Inventory', show: inTenant && (perms.has('inventory.stock.read') || perms.has('inventory.item.read')) },
         { href: '/ledger', label: 'Reports', show: inTenant && perms.has('finance.journal.read') },
       ],
     },

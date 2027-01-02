@@ -16,17 +16,21 @@ export const DEFAULT_CHART_OF_ACCOUNTS: readonly DefaultGlAccountDef[] = [
   { code: '1100', name: 'Accounts Receivable', accountType: 'ASSET' },
   { code: '1150', name: 'Partner Loan Receivable', accountType: 'ASSET' },
   { code: '1200', name: 'Reseller Collections Receivable', accountType: 'ASSET' },
+  { code: '1300', name: 'Equipment & Inventory', accountType: 'ASSET' },
   { code: '2000', name: 'Partner Wallet Liability', accountType: 'LIABILITY' },
   { code: '2100', name: 'Customer Account Credit', accountType: 'LIABILITY' },
   { code: '2200', name: 'Tax Payable', accountType: 'LIABILITY' },
+  { code: '2300', name: 'Supplier Payable', accountType: 'LIABILITY' },
   { code: '3000', name: 'Owner Equity', accountType: 'EQUITY' },
   { code: '4000', name: 'Wholesale Revenue', accountType: 'REVENUE' },
   { code: '4100', name: 'Retail Revenue', accountType: 'REVENUE' },
   { code: '4200', name: 'Bad-Debt Recovery Income', accountType: 'REVENUE' },
+  { code: '4300', name: 'Equipment Sales Revenue', accountType: 'REVENUE' },
   { code: '4900', name: 'Trust Arrears Recovery (Contra)', accountType: 'CONTRA' },
   { code: '5000', name: 'Base Bandwidth Cost (COGS)', accountType: 'EXPENSE' },
   { code: '5100', name: 'Promotions Expense', accountType: 'EXPENSE' },
   { code: '5200', name: 'Bad-Debt Expense', accountType: 'EXPENSE' },
+  { code: '5300', name: 'Equipment Cost (COGS)', accountType: 'EXPENSE' },
 ] as const;
 
 export interface JournalLineInput {

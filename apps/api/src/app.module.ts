@@ -44,6 +44,8 @@ import { BillingController } from './billing/billing.controller';
 import { BillingService } from './billing/billing.service';
 import { PaymentsController } from './payments/payments.controller';
 import { PaymentsService } from './payments/payments.service';
+import { InventoryController } from './inventory/inventory.controller';
+import { InventoryService } from './inventory/inventory.service';
 
 @Module({
   imports: [DatabaseModule],
@@ -70,6 +72,7 @@ import { PaymentsService } from './payments/payments.service';
     LedgerController,
     BillingController,
     PaymentsController,
+    InventoryController,
   ],
   providers: [
     RbacService,
@@ -92,6 +95,7 @@ import { PaymentsService } from './payments/payments.service';
     LedgerService,
     BillingService,
     PaymentsService,
+    InventoryService,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
 })
