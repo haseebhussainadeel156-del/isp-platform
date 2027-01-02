@@ -823,6 +823,21 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                   Record Payment
                 </Button>
               ) : null}
+              {perms.has('subscriber.service.activate') ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    if (p.header.partnerRef) setTrustPartnerId(p.header.partnerRef);
+                    setTrustPkgId('');
+                    setTrustRetailMinor('');
+                    setTrustOpen(true);
+                  }}
+                >
+                  Activate from Wallet
+                </Button>
+              ) : null}
               {perms.has('subscriber.subscriber.update')
                 ? p.header.allowedCommands.map((cmd) => (
                     <Button
@@ -911,10 +926,35 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                 <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>{openSecs.plans ? '▾' : '▸'}</span>
                 <h2 className="isp-profile-section-title">Internet plans ({p.services.length})</h2>
               </button>
-              {perms.has('subscriber.service.activate') && allowSetPackage ? (
-                <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
-                  + Assign package
-                </Button>
+              {perms.has('subscriber.service.activate') ? (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      if (p.header.partnerRef) setTrustPartnerId(p.header.partnerRef);
+                      setTrustPkgId('');
+                      setTrustRetailMinor('');
+                      setTrustOpen(true);
+                    }}
+                  >
+                    Activate from Wallet
+                  </Button>
+                  {ownerPartnerRef && partnerControlsQuery.isLoading ? (
+                    <Button type="button" size="sm" disabled>
+                      Loading…
+                    </Button>
+                  ) : allowSetPackage ? (
+                    <Button type="button" size="sm" onClick={() => setAddSvcOpen(true)}>
+                      + Assign package
+                    </Button>
+                  ) : (
+                    <span style={{ fontSize: 12, color: 'var(--isp-muted)' }}>
+                      Assigning packages is turned off for this partner.
+                    </span>
+                  )}
+                </div>
               ) : null}
             </div>
 
@@ -973,21 +1013,21 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                       ) : null}
                       {perms.has('subscriber.service.activate') && s.allowedCommands.includes('MARK_PROVISIONED') ? (
                         <Button type="button" size="sm" onClick={() => void runServiceCommand(s.id, 'MARK_PROVISIONED')}>
-                          Mark Provisioned
+                          Mark Connected
                         </Button>
                       ) : null}
                       {perms.has('subscriber.service.activate') && s.status !== 'TERMINATED' ? (
                         <Button
                           type="button"
                           size="sm"
-                          variant="secondary"
+                          variant={s.status === 'ACTIVE' ? 'secondary' : 'primary'}
                           onClick={() => {
                             setActivateTargetId(s.id);
                             setActivateDays('30');
                             setProrationPreview(null);
                           }}
                         >
-                          Activate / Prorate
+                          Activate / Change days
                         </Button>
                       ) : null}
                     </div>
