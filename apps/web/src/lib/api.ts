@@ -31,6 +31,7 @@ export interface MePayload {
     tenantSlug: string | null;
     membershipId: string | null;
     branchId: string | null;
+    partnerId?: string | null;
     roleTemplateCode: string | null;
   };
   permissions: string[];

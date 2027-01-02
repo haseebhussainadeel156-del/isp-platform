@@ -348,6 +348,7 @@ export class AuthService {
     tenantId: string | null;
     membershipId: string | null;
     branchId: string | null;
+    partnerId?: string | null;
     isPlatformOwner: boolean;
     isSwitchedPlatformContext?: boolean;
     tokenPermissions: Set<string>;
@@ -362,6 +363,7 @@ export class AuthService {
       tenantSlug: string | null;
       membershipId: string | null;
       branchId: string | null;
+      partnerId: string | null;
       roleTemplateCode: string | null;
     } = {
       isPlatformOwner: auth.isPlatformOwner,
@@ -371,6 +373,7 @@ export class AuthService {
       tenantSlug: null,
       membershipId: auth.membershipId,
       branchId: auth.branchId,
+      partnerId: auth.partnerId ?? null,
       roleTemplateCode: null,
     };
     if (auth.membershipId && auth.tenantId) {

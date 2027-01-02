@@ -150,7 +150,17 @@ function formatAddr(a?: AddressObj | null): string {
   return parts.length > 0 ? parts.join(', ') : '—';
 }
 
-function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<string>; currentUserId: string }) {
+function ProfileContent({
+  id,
+  perms,
+  currentUserId,
+  isPartnerLogin,
+}: {
+  id: string;
+  perms: Set<string>;
+  currentUserId: string;
+  isPartnerLogin: boolean;
+}) {
   const router = useRouter();
   const qc = useQueryClient();
   const toast = useToast();
@@ -262,7 +272,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
   const ownerPartnerRef = query.data?.header.partnerRef ?? null;
   const partnerControlsQuery = useQuery({
     queryKey: ['partners', 'controls', ownerPartnerRef],
-    enabled: Boolean(ownerPartnerRef),
+    enabled: isPartnerLogin && Boolean(ownerPartnerRef),
     queryFn: async () =>
       (
         await api.get<{
@@ -279,12 +289,12 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
         }>(`/partners/${ownerPartnerRef}/controls`)
       ).data.controls,
   });
-  const partnerControls = ownerPartnerRef ? partnerControlsQuery.data ?? null : null;
-  const allowEditCustomer = !ownerPartnerRef || Boolean(partnerControls?.allowEditCustomer);
-  const allowDeleteCustomer = !ownerPartnerRef || Boolean(partnerControls?.allowDeleteCustomer);
-  const allowSetPackage = !ownerPartnerRef || Boolean(partnerControls?.allowSetPackage);
-  const allowCustomExpiry = !ownerPartnerRef || Boolean(partnerControls?.allowCustomExpiry);
-  const allowConnectionStatus = !ownerPartnerRef || Boolean(partnerControls?.allowConnectionStatus);
+  const partnerControls = isPartnerLogin && ownerPartnerRef ? partnerControlsQuery.data ?? null : null;
+  const allowEditCustomer = !isPartnerLogin || !ownerPartnerRef || Boolean(partnerControls?.allowEditCustomer);
+  const allowDeleteCustomer = !isPartnerLogin || !ownerPartnerRef || Boolean(partnerControls?.allowDeleteCustomer);
+  const allowSetPackage = !isPartnerLogin || !ownerPartnerRef || Boolean(partnerControls?.allowSetPackage);
+  const allowCustomExpiry = !isPartnerLogin || !ownerPartnerRef || Boolean(partnerControls?.allowCustomExpiry);
+  const allowConnectionStatus = !isPartnerLogin || !ownerPartnerRef || Boolean(partnerControls?.allowConnectionStatus);
   const partnersQuery = useQuery({
     queryKey: ['partners', 'for-sub-profile'],
     enabled: editOpen || trustOpen,
@@ -941,7 +951,7 @@ function ProfileContent({ id, perms, currentUserId }: { id: string; perms: Set<s
                   >
                     Activate from Wallet
                   </Button>
-                  {ownerPartnerRef && partnerControlsQuery.isLoading ? (
+                  {isPartnerLogin && ownerPartnerRef && partnerControlsQuery.isLoading ? (
                     <Button type="button" size="sm" disabled>
                       Loading…
                     </Button>
@@ -1880,6 +1890,7 @@ export default function SubscriberProfilePage() {
           id={params.id}
           perms={new Set(me.permissions)}
           currentUserId={me.user.id}
+          isPartnerLogin={Boolean(me.context.partnerId)}
         />
       )}
     </AppShell>

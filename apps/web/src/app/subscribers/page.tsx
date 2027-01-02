@@ -44,7 +44,15 @@ function suggestUsername(displayName: string, phone: string): string {
   return base || (digits ? `user.${digits}` : 'customer.1');
 }
 
-function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean; canOverrideDupe: boolean }) {
+function SubscribersContent({
+  canCreate,
+  canOverrideDupe,
+  isPartnerLogin,
+}: {
+  canCreate: boolean;
+  canOverrideDupe: boolean;
+  isPartnerLogin: boolean;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const router = useRouter();
@@ -157,13 +165,14 @@ function SubscribersContent({ canCreate, canOverrideDupe }: { canCreate: boolean
 
   const partnerControlsQuery = useQuery({
     queryKey: ['partners', 'controls', partnerRef],
-    enabled: open && Boolean(partnerRef),
+    enabled: open && isPartnerLogin && Boolean(partnerRef),
     queryFn: async () =>
       (await api.get<{ data: { controls: { allowSetPackage: boolean } } }>(`/partners/${partnerRef}/controls`)).data
         .controls,
   });
 
-  const canAssignInitialPackage = !partnerRef || Boolean(partnerControlsQuery.data?.allowSetPackage);
+  const canAssignInitialPackage =
+    !isPartnerLogin || !partnerRef || Boolean(partnerControlsQuery.data?.allowSetPackage);
 
   const availablePackages = React.useMemo(() => {
     const allPkgs = packagesQuery.data ?? [];
@@ -769,6 +778,7 @@ export default function SubscribersPage() {
           <SubscribersContent
             canCreate={me.permissions.includes('subscriber.subscriber.create')}
             canOverrideDupe={me.permissions.includes('subscriber.subscriber.duplicate_override')}
+            isPartnerLogin={Boolean(me.context.partnerId)}
           />
         </React.Suspense>
       )}
